@@ -184,6 +184,27 @@ pub fn parse_transport_change(xml: &str) -> TransportChange {
     change
 }
 
+/// What a `GetPositionInfo` answer says: the playing song, as an event would describe it, and
+/// how far into it playback is. Sonos's events about a new song can arrive many seconds late,
+/// so the song is read from here too.
+pub fn parse_position_info(
+    vars: &std::collections::HashMap<String, String>,
+) -> (TransportChange, Option<u32>) {
+    let known = |name: &str| {
+        vars.get(name)
+            .filter(|v| !v.is_empty() && v.as_str() != "NOT_IMPLEMENTED")
+            .cloned()
+    };
+    let change = TransportChange {
+        duration_ms: known("TrackDuration").as_deref().and_then(parse_hms),
+        track_uri: known("TrackURI"),
+        track_didl: known("TrackMetaData"),
+        ..TransportChange::default()
+    };
+    let position_ms = known("RelTime").as_deref().and_then(parse_hms);
+    (change, position_ms)
+}
+
 /// Master volume (0–100) from a RenderingControl `LastChange`.
 pub fn parse_volume_change(xml: &str) -> Option<u8> {
     last_change_values(xml)

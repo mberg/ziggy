@@ -1,8 +1,9 @@
 //! A player that drives a Sonos room over the home network.
 //!
-//! Commands become UPnP actions on the room's group coordinator; what's playing comes back
-//! as UPnP events, so nothing polls Spotify. Position isn't evented, so it's read from the
-//! speaker every couple of seconds while playing (a local call).
+//! Commands become UPnP actions on the room's group coordinator, and nothing polls Spotify.
+//! What's playing comes back as UPnP events, but those can arrive many seconds late, so the
+//! speaker is also asked every second for its state, song and position (local calls).
+//! Whichever says something first is passed on, once.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,8 +24,7 @@ const RENDERING_CONTROL: URN = URN::service("schemas-upnp-org", "RenderingContro
 /// Event subscriptions last this long and are renewed well before they lapse.
 const SUBSCRIPTION_SECS: u32 = 300;
 const RENEW_EVERY: Duration = Duration::from_secs(240);
-/// While playing, the position is read this often.
-/// How often the speaker is asked for its state and position. Sonos sends events a few
+/// How often the speaker is asked for its state, song and position. Sonos sends events
 /// seconds late, so the screen follows these answers rather than waiting for events.
 const POSITION_EVERY: Duration = Duration::from_secs(1);
 /// Liked Songs has no Sonos container, so its songs are queued one by one, up to this many.
@@ -109,9 +109,8 @@ async fn subscribe(speaker: &Speaker, service: &URN) -> Option<(String, Events)>
 async fn renew(speaker: &Speaker, service: &URN, sid: &str) {
     let device = speaker.device();
     if let Some(service) = device.find_service(service)
-        && let Err(e) = service
-            .renew_subscription(device.url(), sid, SUBSCRIPTION_SECS)
-            .await
+        && let Err(e) =
+            within(service.renew_subscription(device.url(), sid, SUBSCRIPTION_SECS)).await
     {
         tracing::warn!("renewing Sonos events failed: {e}");
     }
@@ -121,6 +120,11 @@ async fn renew(speaker: &Speaker, service: &URN, sid: &str) {
 #[derive(Default)]
 struct Seen {
     track_uri: Option<String>,
+    /// Whether the song told to the core came with its name.
+    track_named: bool,
+    /// Whether the last check could read the playing song. While it can, the check alone says
+    /// which song is playing: an event, coming late, may name one it has already moved past.
+    checks_see_songs: bool,
     playing: bool,
     /// The transport state last told to the core ("PLAYING", "PAUSED_PLAYBACK", ...).
     state: Option<String>,
@@ -179,7 +183,11 @@ async fn run(
                 event = av_events.next() => match event {
                     Some(Ok(vars)) => {
                         if let Some(xml) = vars.get("LastChange") {
-                            on_transport(&protocol::parse_transport_change(xml), &base, &mut seen, &send);
+                            let change = protocol::parse_transport_change(xml);
+                            if on_transport(&change, Report::Event, &base, &mut seen, &send) {
+                                // It names another song: ask the speaker which one plays now.
+                                position_tick.reset_immediately();
+                            }
                         }
                     }
                     _ => break true,
@@ -196,7 +204,7 @@ async fn run(
                         send(PlayerUpdate::Volume { percent });
                     }
                 },
-                _ = position_tick.tick() => poll(&speaker, &mut seen, &send).await,
+                _ = position_tick.tick() => poll(&speaker, &base, &mut seen, &send).await,
                 _ = renew_tick.tick() => {
                     renew(&speaker, &AV_TRANSPORT, &av_sid).await;
                     if let Some(sid) = &rc_sid {
@@ -213,26 +221,41 @@ async fn run(
     }
 }
 
-/// Asks the speaker for its play state and position, and tells the core what changed.
-async fn poll(speaker: &Speaker, seen: &mut Seen, send: &impl Fn(PlayerUpdate)) {
+/// Asks the speaker for its play state, song and position, and tells the core what changed.
+async fn poll(speaker: &Speaker, base: &str, seen: &mut Seen, send: &impl Fn(PlayerUpdate)) {
     let device = speaker.device();
     let Some(service) = device.find_service(&AV_TRANSPORT) else {
         return;
     };
-    let state = match service
-        .action(
-            device.url(),
-            "GetTransportInfo",
-            "<InstanceID>0</InstanceID>",
-        )
-        .await
-    {
+    let ask = |action| within(service.action(device.url(), action, "<InstanceID>0</InstanceID>"));
+    let state = match ask("GetTransportInfo").await {
         Ok(mut vars) => vars.remove("CurrentTransportState"),
         Err(_) => return,
     };
-    if let Ok(Some(info)) = speaker.track().await {
-        let position_ms = info.elapsed() * 1000;
-        if position_ms != seen.position_ms {
+    let info = ask("GetPositionInfo")
+        .await
+        .ok()
+        .map(|vars| protocol::parse_position_info(&vars));
+    on_position(info, state, base, seen, send);
+}
+
+/// What one poll found: the song first, so a new song's clock starts from its own zero, then
+/// the position, then the play state.
+fn on_position(
+    info: Option<(protocol::TransportChange, Option<u32>)>,
+    state: Option<String>,
+    base: &str,
+    seen: &mut Seen,
+    send: &impl Fn(PlayerUpdate),
+) {
+    seen.checks_see_songs = info
+        .as_ref()
+        .is_some_and(|(change, _)| change.track_didl.is_some());
+    if let Some((change, position_ms)) = info {
+        on_transport(&change, Report::Check, base, seen, send);
+        if let Some(position_ms) = position_ms
+            && position_ms != seen.position_ms
+        {
             seen.position_ms = position_ms;
             if seen.playing && state.as_deref() == Some("PLAYING") {
                 send(PlayerUpdate::Position { position_ms });
@@ -269,23 +292,49 @@ fn set_state(state: Option<&str>, seen: &mut Seen, send: &impl Fn(PlayerUpdate))
     }
 }
 
+/// Where a transport change came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Report {
+    /// The one-second check: what the speaker says now.
+    Check,
+    /// A UPnP event, which can be many seconds old.
+    Event,
+}
+
+/// Tells the core what a transport change says. True when an event named a song other than
+/// the one shown while checks can read songs: it was left out, and a check should run now.
 fn on_transport(
     change: &protocol::TransportChange,
+    from: Report,
     base: &str,
     seen: &mut Seen,
     send: &impl Fn(PlayerUpdate),
-) {
-    if let Some(duration) = change.duration_ms {
-        seen.duration_ms = duration;
-    }
-    if let Some(didl) = &change.track_didl
-        && let Some(track) =
-            protocol::parse_track_didl(didl, change.track_uri.as_deref(), seen.duration_ms, base)
-        && seen.track_uri.as_deref() != Some(track.uri.as_str())
-    {
-        seen.track_uri = Some(track.uri.clone());
-        seen.position_ms = 0;
-        send(PlayerUpdate::TrackChanged(track));
+) -> bool {
+    let duration_ms = change.duration_ms.unwrap_or(seen.duration_ms);
+    let track = change.track_didl.as_deref().and_then(|didl| {
+        protocol::parse_track_didl(didl, change.track_uri.as_deref(), duration_ms, base)
+    });
+    let new_song = track
+        .as_ref()
+        .is_some_and(|t| seen.track_uri.as_deref() != Some(t.uri.as_str()));
+    // A late event can bring back a song the check has moved past; only the check says
+    // which song plays. An event can still name the song shown, or stand in when checks
+    // can't read songs.
+    let stale = from == Report::Event && seen.checks_see_songs && new_song;
+    if !stale {
+        seen.duration_ms = duration_ms;
+        if let Some(track) = track {
+            // The same song again only matters when its name was missing and has now come.
+            let named_now = !seen.track_named && !track.name.is_empty();
+            if new_song || named_now {
+                if new_song {
+                    seen.position_ms = 0;
+                }
+                seen.track_uri = Some(track.uri.clone());
+                seen.track_named = !track.name.is_empty();
+                send(PlayerUpdate::TrackChanged(track));
+            }
+        }
     }
     if let Some(mode) = &change.play_mode {
         let (shuffle, repeat) = protocol::parse_play_mode(mode);
@@ -295,10 +344,42 @@ fn on_transport(
     if change.state.is_some() && change.state != seen.state {
         set_state(change.state.as_deref(), seen, send);
     }
+    stale
+}
+
+/// How long the speaker gets to answer one request. It usually takes a few hundredths of a
+/// second. The Sonos libraries wait forever, and a speaker that lost power mid-request never
+/// answers or closes the connection, which would stall this player until it restarted.
+const REQUEST_LIMIT: Duration = Duration::from_secs(2);
+
+/// Why a request to the speaker didn't work.
+#[derive(Debug, thiserror::Error)]
+enum RequestError {
+    #[error("{0}")]
+    Failed(String),
+    #[error("no answer within {0:?}")]
+    TimedOut(Duration),
+}
+
+/// One request to the speaker, given `REQUEST_LIMIT` to answer.
+async fn within<T, E: std::fmt::Display>(
+    request: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, RequestError> {
+    within_limit(REQUEST_LIMIT, request).await
+}
+
+async fn within_limit<T, E: std::fmt::Display>(
+    limit: Duration,
+    request: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, RequestError> {
+    match tokio::time::timeout(limit, request).await {
+        Ok(result) => result.map_err(|e| RequestError::Failed(e.to_string())),
+        Err(_) => Err(RequestError::TimedOut(limit)),
+    }
 }
 
 /// Passes a result through, logging which step of a Sonos command failed.
-fn step<T>(name: &str, result: Result<T, sonor::Error>) -> Result<T, sonor::Error> {
+fn step<T>(name: &str, result: Result<T, RequestError>) -> Result<T, RequestError> {
     if let Err(e) = &result {
         tracing::warn!("Sonos step failed: {name}: {e}");
     }
@@ -306,7 +387,7 @@ fn step<T>(name: &str, result: Result<T, sonor::Error>) -> Result<T, sonor::Erro
 }
 
 /// Queues a Spotify album, playlist or song, trying each Spotify service type.
-async fn enqueue(speaker: &Speaker, uri: &str, title: &str) -> Result<(), sonor::Error> {
+async fn enqueue(speaker: &Speaker, uri: &str, title: &str) -> Result<(), RequestError> {
     let mut last = None;
     for service in protocol::SPOTIFY_SERVICES {
         let Some((enqueued, didl)) = protocol::enqueue_item(uri, title, service) else {
@@ -315,7 +396,7 @@ async fn enqueue(speaker: &Speaker, uri: &str, title: &str) -> Result<(), sonor:
         // sonor puts argument values into the SOAP body as they are, so escape them here;
         // unescaped DIDL arrives as stray XML and Sonos answers 500.
         let (uri_arg, didl_arg) = (protocol::xml_escape(&enqueued), protocol::xml_escape(&didl));
-        match speaker.queue_end(&uri_arg, &didl_arg).await {
+        match within(speaker.queue_end(&uri_arg, &didl_arg)).await {
             Ok(()) => return Ok(()),
             Err(e) => {
                 tracing::warn!("Sonos refused to queue {enqueued} as service {service}: {e}");
@@ -338,8 +419,8 @@ async fn load(
     start_index: Option<u32>,
     start_uri: Option<&str>,
     shuffle: bool,
-) -> Result<(), sonor::Error> {
-    step("clear the queue", speaker.clear_queue().await)?;
+) -> Result<(), RequestError> {
+    step("clear the queue", within(speaker.clear_queue()).await)?;
     match protocol::kind_of(context_uri) {
         Some(Kind::Album | Kind::Playlist | Kind::Track) => {
             enqueue(speaker, context_uri, "").await?
@@ -361,15 +442,11 @@ async fn load(
     }
     step(
         "play from the queue",
-        speaker
-            .set_transport_uri(&protocol::queue_uri(uuid), "")
-            .await,
+        within(speaker.set_transport_uri(&protocol::queue_uri(uuid), "")).await,
     )?;
-    step("set shuffle", speaker.set_shuffle(shuffle).await)?;
+    step("set shuffle", within(speaker.set_shuffle(shuffle)).await)?;
     let track_no = match (start_uri, start_index) {
-        (Some(uri), _) => speaker
-            .queue()
-            .await?
+        (Some(uri), _) => step("read the queue", within(speaker.queue()).await)?
             .iter()
             .position(|t| protocol::spotify_track_in(t.uri()).as_deref() == Some(uri))
             .map(|i| i as u32 + 1),
@@ -377,9 +454,9 @@ async fn load(
         (None, None) => None,
     };
     if let Some(n) = track_no {
-        step("jump to the song", speaker.seek_track(n).await)?;
+        step("jump to the song", within(speaker.seek_track(n)).await)?;
     }
-    step("play", speaker.play().await)
+    step("play", within(speaker.play()).await)
 }
 
 async fn apply(
@@ -387,7 +464,7 @@ async fn apply(
     uuid: &str,
     cache: &DiskCache,
     command: PlayerCommand,
-) -> Result<(), sonor::Error> {
+) -> Result<(), RequestError> {
     match command {
         PlayerCommand::Load {
             context_uri,
@@ -406,21 +483,233 @@ async fn apply(
             )
             .await
         }
-        PlayerCommand::Play => speaker.play().await,
-        PlayerCommand::Pause => speaker.pause().await,
-        PlayerCommand::Next => speaker.next().await,
-        PlayerCommand::Previous => speaker.previous().await,
-        PlayerCommand::Seek { position_ms } => speaker.skip_to(position_ms / 1000).await,
-        PlayerCommand::SetVolume { percent } => speaker.set_volume(u16::from(percent)).await,
-        PlayerCommand::SetShuffle(shuffle) => speaker.set_shuffle(shuffle).await,
-        PlayerCommand::SetRepeat(repeat) => {
-            speaker
-                .set_repeat_mode(match repeat {
-                    Repeat::Off => RepeatMode::None,
-                    Repeat::Context => RepeatMode::All,
-                    Repeat::Track => RepeatMode::One,
-                })
-                .await
+        PlayerCommand::Play => within(speaker.play()).await,
+        PlayerCommand::Pause => within(speaker.pause()).await,
+        PlayerCommand::Next => within(speaker.next()).await,
+        PlayerCommand::Previous => within(speaker.previous()).await,
+        PlayerCommand::Seek { position_ms } => within(speaker.skip_to(position_ms / 1000)).await,
+        PlayerCommand::SetVolume { percent } => {
+            within(speaker.set_volume(u16::from(percent))).await
         }
+        PlayerCommand::SetShuffle(shuffle) => within(speaker.set_shuffle(shuffle)).await,
+        PlayerCommand::SetRepeat(repeat) => {
+            within(speaker.set_repeat_mode(match repeat {
+                Repeat::Off => RepeatMode::None,
+                Repeat::Context => RepeatMode::All,
+                Repeat::Track => RepeatMode::One,
+            }))
+            .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use super::*;
+
+    const BASE: &str = "http://10.0.0.5:1400";
+
+    /// A `GetPositionInfo` answer for a Spotify song, as a Sonos speaker gives it.
+    fn position_info(id: &str, title: &str, rel_time: &str) -> HashMap<String, String> {
+        let uri = format!("x-sonos-spotify:spotify%3atrack%3a{id}?sid=12&flags=8224&sn=2");
+        let didl = format!(
+            concat!(
+                r#"<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" "#,
+                r#"xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" "#,
+                r#"xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">"#,
+                r#"<item id="-1" parentID="-1" restricted="true"><res>{res}</res>"#,
+                r#"<upnp:albumArtURI>/getaa?s=1&amp;u={id}</upnp:albumArtURI>"#,
+                r#"<dc:title>{title}</dc:title><dc:creator>Band</dc:creator>"#,
+                r#"<upnp:album>Album</upnp:album></item></DIDL-Lite>"#
+            ),
+            res = protocol::xml_escape(&uri),
+            id = id,
+            title = title,
+        );
+        [
+            ("Track", "3"),
+            ("TrackDuration", "0:03:51"),
+            ("TrackMetaData", didl.as_str()),
+            ("TrackURI", uri.as_str()),
+            ("RelTime", rel_time),
+            ("AbsTime", "NOT_IMPLEMENTED"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    /// Runs polls through `on_position` and returns what the core heard.
+    struct Polls {
+        seen: Seen,
+        heard: RefCell<Vec<PlayerUpdate>>,
+    }
+
+    impl Polls {
+        fn new() -> Self {
+            Polls {
+                seen: Seen::default(),
+                heard: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn poll(&mut self, info: HashMap<String, String>, state: &str) -> Vec<PlayerUpdate> {
+            let heard = &self.heard;
+            let send = |u| heard.borrow_mut().push(u);
+            on_position(
+                Some(protocol::parse_position_info(&info)),
+                Some(state.to_string()),
+                BASE,
+                &mut self.seen,
+                &send,
+            );
+            heard.take()
+        }
+
+        fn event(&mut self, info: HashMap<String, String>) -> Vec<PlayerUpdate> {
+            self.event_asks_for_check(info).0
+        }
+
+        /// What the core heard from an event, and whether the event asked for a check now.
+        fn event_asks_for_check(
+            &mut self,
+            info: HashMap<String, String>,
+        ) -> (Vec<PlayerUpdate>, bool) {
+            let heard = &self.heard;
+            let send = |u| heard.borrow_mut().push(u);
+            let (change, _) = protocol::parse_position_info(&info);
+            let check_now = on_transport(&change, Report::Event, BASE, &mut self.seen, &send);
+            (heard.take(), check_now)
+        }
+    }
+
+    fn songs(updates: &[PlayerUpdate]) -> Vec<(String, String)> {
+        updates
+            .iter()
+            .filter_map(|u| match u {
+                PlayerUpdate::TrackChanged(t) => Some((t.uri.clone(), t.name.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn position_info_reads_the_song_and_the_clock() {
+        let (change, position) =
+            protocol::parse_position_info(&position_info("A1", "Doors", "0:01:05"));
+        assert_eq!(position, Some(65_000));
+        assert_eq!(change.duration_ms, Some(231_000));
+        assert_eq!(
+            change.state, None,
+            "the play state comes from GetTransportInfo"
+        );
+        let track = protocol::parse_track_didl(
+            change.track_didl.as_deref().unwrap(),
+            change.track_uri.as_deref(),
+            231_000,
+            BASE,
+        )
+        .unwrap();
+        assert_eq!(track.uri, "spotify:track:A1");
+        assert_eq!(track.name, "Doors");
+        assert_eq!(track.artists, "Band");
+        assert!(
+            track
+                .image_url
+                .unwrap()
+                .starts_with("http://10.0.0.5:1400/getaa?")
+        );
+
+        let mut empty = position_info("A1", "Doors", "NOT_IMPLEMENTED");
+        empty.insert("TrackMetaData".into(), "NOT_IMPLEMENTED".into());
+        let (change, position) = protocol::parse_position_info(&empty);
+        assert_eq!((change.track_didl, position), (None, None));
+    }
+
+    #[test]
+    fn the_next_song_shows_from_a_poll_without_waiting_for_its_event() {
+        let mut p = Polls::new();
+        let first = p.poll(position_info("A1", "One", "0:03:49"), "PLAYING");
+        assert_eq!(songs(&first), [("spotify:track:A1".into(), "One".into())]);
+        assert!(first.contains(&PlayerUpdate::Playing {
+            position_ms: 229_000
+        }));
+
+        // Sonos moved on; no event yet.
+        let next = p.poll(position_info("B2", "Two", "0:00:01"), "PLAYING");
+        assert_eq!(songs(&next), [("spotify:track:B2".into(), "Two".into())]);
+        // The song comes before its clock, so the screen doesn't count from the old one.
+        assert!(matches!(next[0], PlayerUpdate::TrackChanged(_)));
+        assert_eq!(next[1], PlayerUpdate::Position { position_ms: 1_000 });
+
+        // The late event, and later polls, say nothing new.
+        assert!(songs(&p.event(position_info("B2", "Two", "0:00:01"))).is_empty());
+        assert!(songs(&p.poll(position_info("B2", "Two", "0:00:02"), "PLAYING")).is_empty());
+    }
+
+    #[test]
+    fn a_song_first_seen_without_its_name_is_sent_again_once_named() {
+        let mut p = Polls::new();
+        let blank = p.poll(position_info("A1", "", "0:00:00"), "TRANSITIONING");
+        assert_eq!(songs(&blank), [("spotify:track:A1".into(), String::new())]);
+        let named = p.event(position_info("A1", "One", "0:00:00"));
+        assert_eq!(songs(&named), [("spotify:track:A1".into(), "One".into())]);
+        // A blank copy after that changes nothing.
+        assert!(songs(&p.poll(position_info("A1", "", "0:00:02"), "PLAYING")).is_empty());
+    }
+
+    #[test]
+    fn an_event_first_then_the_poll_is_one_song() {
+        let mut p = Polls::new();
+        assert_eq!(
+            songs(&p.event(position_info("A1", "One", "0:00:00"))).len(),
+            1
+        );
+        assert!(songs(&p.poll(position_info("A1", "One", "0:00:01"), "PLAYING")).is_empty());
+    }
+
+    #[test]
+    fn a_late_event_never_brings_back_a_song_already_passed() {
+        let mut p = Polls::new();
+        // Quick skips: the checks see A, B, then C.
+        for (id, name) in [("A1", "One"), ("B2", "Two"), ("C3", "Three")] {
+            p.poll(position_info(id, name, "0:00:01"), "PLAYING");
+        }
+        // B's event arrives late.
+        let (heard, check_now) = p.event_asks_for_check(position_info("B2", "Two", "0:00:01"));
+        assert!(songs(&heard).is_empty(), "the screen stays on C");
+        assert!(check_now, "a check runs now to confirm");
+        assert_eq!(p.seen.track_uri.as_deref(), Some("spotify:track:C3"));
+        // The check still says C: nothing new.
+        assert!(songs(&p.poll(position_info("C3", "Three", "0:00:02"), "PLAYING")).is_empty());
+    }
+
+    #[test]
+    fn events_name_songs_when_checks_cant_read_them() {
+        let mut p = Polls::new();
+        let mut blind = position_info("A1", "One", "0:00:05");
+        blind.insert("TrackMetaData".into(), "NOT_IMPLEMENTED".into());
+        assert!(songs(&p.poll(blind, "PLAYING")).is_empty());
+        let (heard, check_now) = p.event_asks_for_check(position_info("B2", "Two", "0:00:00"));
+        assert_eq!(songs(&heard), [("spotify:track:B2".into(), "Two".into())]);
+        assert!(!check_now);
+    }
+
+    #[tokio::test]
+    async fn a_speaker_that_never_answers_is_given_up_on() {
+        let limit = Duration::from_millis(20);
+        let silent = std::future::pending::<Result<(), sonor::Error>>();
+        let started = std::time::Instant::now();
+        let result = within_limit(limit, silent).await;
+        assert!(matches!(result, Err(RequestError::TimedOut(_))));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let answered = within_limit(limit, async { Ok::<_, sonor::Error>(7) }).await;
+        assert_eq!(answered.unwrap(), 7);
+        let refused = within_limit(limit, async { Err::<(), _>("refused") }).await;
+        assert_eq!(refused.unwrap_err().to_string(), "refused");
     }
 }

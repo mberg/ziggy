@@ -182,7 +182,8 @@ Check:
 - [ ] Settings → Speaker → Find speakers lists your Sonos rooms (with `--fake`: Kitchen, Living Room, Office).
 - [ ] Tapping a room restarts the player; Settings shows "Sonos: <room>". The Spotify account linked in the Sonos app plays.
 - [ ] Playing an album, playlist, song, Liked Songs or an artist starts it in that room. Play, pause, skip, seek, volume, shuffle and repeat work.
-- [ ] Changing the song or volume from the Sonos app or a phone shows on the player within a second (events, not polling).
+- [ ] Changing the song or volume from the Sonos app or a phone shows on the player within a second or two.
+- [ ] When a song ends and the next one starts, its title and cover show within a second or two, not when the clock resets to 0:00 under the old title.
 - [ ] "Play on this player" switches back.
 
 ### Home Assistant (at home, with Home Assistant on the same network)
