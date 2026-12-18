@@ -263,6 +263,8 @@ pub fn wire_callbacks(window: &AppWindow, inputs: UnboundedSender<Input>) {
     let s = send.clone();
     window.on_pick_liked(move || s(UiAction::PickLiked));
     let s = send.clone();
+    window.on_pick_album(move || s(UiAction::PickAlbum));
+    let s = send.clone();
     window.on_rename_device(move || s(UiAction::RenameDevice));
     let s = send.clone();
     window.on_find_speakers(move || s(UiAction::FindSpeakers));
@@ -316,6 +318,8 @@ pub fn wire_callbacks(window: &AppWindow, inputs: UnboundedSender<Input>) {
     window.on_listen(move || s(UiAction::Listen));
     let s = send.clone();
     window.on_create_playlist(move || s(UiAction::NewEmptyPlaylist));
+    let s = send.clone();
+    window.on_find_for_section(move || s(UiAction::FindForSection));
     let s = send.clone();
     window.on_set_recent_songs(move |songs| s(UiAction::SetRecentSongs(songs)));
     let s = send.clone();
@@ -454,6 +458,7 @@ impl Bridge {
         w.set_list_view(v.list_view);
         w.set_recent_chips(v.recent_chips);
         w.set_can_create_playlist(v.can_create_playlist);
+        w.set_can_find(v.can_find);
         w.set_books_enabled(v.books_enabled);
         w.set_books_query(v.books.query.as_str().into());
         w.set_books_state(load_state(v.books.status));
@@ -558,6 +563,7 @@ impl Bridge {
                 .map(|t| tile_data(&mut self.images, t))
                 .collect();
             sync(&self.picker_playlists, rows);
+            w.set_picker_album(picker.album.as_deref().unwrap_or_default().into());
         }
         w.set_name_open(v.text_entry.is_some());
         if let Some(entry) = &v.text_entry {

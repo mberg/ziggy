@@ -14,6 +14,8 @@ export component BooksScreen inherits Rectangle {
     in property <string> message;
     callback open-book(string);
     callback open-keyboard();
+    // Scrolling the list hides the keyboard; tapping the field brings it back.
+    callback close-keyboard();
     property <length> bar: 76px;
     background: Theme.backdrop;
     Rectangle {
@@ -61,6 +63,11 @@ export component BooksScreen inherits Rectangle {
         width: parent.width - 16px;
         height: parent.height - root.bar - (root.keyboard ? root.keyboard-height : 0px);
         ListView {
+            scrolled => {
+                if (root.keyboard) {
+                    root.close-keyboard();
+                }
+            }
             for row in root.rows: SearchRow {
                 data: row;
                 clicked => { root.open-book(row.uri); }

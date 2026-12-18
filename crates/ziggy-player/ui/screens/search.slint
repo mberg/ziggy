@@ -19,6 +19,8 @@ export component SearchScreen inherits Rectangle {
     callback add-song(string);
     callback clear();
     callback open-keyboard();
+    // Scrolling the results hides the keyboard, so more of them fit; tapping the field brings it back.
+    callback close-keyboard();
     callback close();
     // Voice control is set up: show the microphone, which listens without the wake word.
     in property <bool> voice;
@@ -70,6 +72,22 @@ export component SearchScreen inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
+            // Clear sits left of the microphone, away from the close button.
+            if root.query != "": Rectangle {
+                width: 44px;
+                accessible-role: button;
+                accessible-label: "Clear search";
+                accessible-action-default => { root.clear(); }
+                clear-touch := TouchArea {
+                    clicked => { root.clear(); }
+                }
+                Image {
+                    source: @image-url("../icons/close.svg");
+                    width: 22px;
+                    height: 22px;
+                    colorize: clear-touch.pressed ? Theme.text : Theme.text-dim;
+                }
+            }
             if root.voice: Rectangle {
                 width: 44px;
                 accessible-role: button;
@@ -89,18 +107,6 @@ export component SearchScreen inherits Rectangle {
                         height: 22px;
                         colorize: Theme.accent-text;
                     }
-                }
-            }
-            if root.query != "": Rectangle {
-                width: 44px;
-                clear-touch := TouchArea {
-                    clicked => { root.clear(); }
-                }
-                Image {
-                    source: @image-url("../icons/close.svg");
-                    width: 22px;
-                    height: 22px;
-                    colorize: clear-touch.pressed ? Theme.text : Theme.text-dim;
                 }
             }
         }
@@ -132,6 +138,11 @@ export component SearchScreen inherits Rectangle {
         width: parent.width - 16px;
         height: root.results-height;
         ListView {
+            scrolled => {
+                if (root.keyboard) {
+                    root.close-keyboard();
+                }
+            }
             for row in root.rows: SearchRow {
                 data: row;
                 add => { root.add-song(row.uri); }

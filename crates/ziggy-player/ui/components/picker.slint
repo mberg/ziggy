@@ -9,8 +9,13 @@ component PickerRow inherits Rectangle {
     in property <bool> is-new;
     // A heart instead of a plus, for Liked Songs.
     in property <bool> is-liked;
+    // An album icon, for saving the song's album.
+    in property <bool> is-album;
     callback clicked();
     height: 60px;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
     border-radius: 10px;
     background: touch.pressed ? Theme.surface-hi : transparent;
     HorizontalLayout {
@@ -24,12 +29,12 @@ component PickerRow inherits Rectangle {
                 height: 44px;
                 border-radius: 6px;
                 clip: true;
-                background: root.is-new || root.is-liked ? Theme.accent : Theme.surface-hi;
+                background: root.is-new || root.is-liked || root.is-album ? Theme.accent : Theme.surface-hi;
                 Image {
-                    source: root.is-liked ? @image-url("../icons/heart.svg") : root.is-new ? @image-url("../icons/plus.svg") : @image-url("../icons/note.svg");
+                    source: root.is-liked ? @image-url("../icons/heart.svg") : root.is-album ? @image-url("../icons/album.svg") : root.is-new ? @image-url("../icons/plus.svg") : @image-url("../icons/note.svg");
                     width: 50%;
                     height: 50%;
-                    colorize: root.is-new || root.is-liked ? Theme.accent-text : Theme.text-dim;
+                    colorize: root.is-new || root.is-liked || root.is-album ? Theme.accent-text : Theme.text-dim;
                     visible: !root.has-image;
                 }
                 Image {
@@ -55,13 +60,18 @@ component PickerRow inherits Rectangle {
     }
 }
 
-// "Add to playlist": New playlist first, then the user's own playlists.
+// "Add to": Liked Songs, the song's album, New playlist, then the user's own playlists.
 export component PlaylistPicker inherits Rectangle {
     in property <[TileData]> playlists;
+    // The song's album name; empty when it has no Spotify album to save.
+    in property <string> album;
     callback pick(string);
     callback new-playlist();
     callback pick-liked();
+    callback pick-album();
     callback close();
+    property <length> row-step: 62px;
+    property <length> album-row: root.album != "" ? root.row-step : 0px;
     background: #000000a0;
     // A tap outside the sheet closes it.
     TouchArea {
@@ -90,9 +100,17 @@ export component PlaylistPicker inherits Rectangle {
             is-liked: true;
             clicked => { root.pick-liked(); }
         }
+        if root.album != "": PickerRow {
+            x: 8px;
+            y: 60px + root.row-step;
+            width: parent.width - 16px;
+            title: "Save album: " + root.album;
+            is-album: true;
+            clicked => { root.pick-album(); }
+        }
         PickerRow {
             x: 8px;
-            y: 122px;
+            y: 60px + root.row-step + root.album-row;
             width: parent.width - 16px;
             title: "New playlist";
             is-new: true;
@@ -100,9 +118,9 @@ export component PlaylistPicker inherits Rectangle {
         }
         Rectangle {
             x: 8px;
-            y: 186px;
+            y: 186px + root.album-row;
             width: parent.width - 16px;
-            height: parent.height - 194px;
+            height: parent.height - 194px - root.album-row;
             ListView {
                 for p in root.playlists: PickerRow {
                     title: p.title;

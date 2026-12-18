@@ -310,6 +310,8 @@ pub enum UiAction {
     CloseKeyboard,
     /// Leave search and go back to the section that was open before.
     CloseSearch,
+    /// The plus on Albums or Artists: search, showing only that kind.
+    FindForSection,
     SetSearchFilter(crate::app::state::SearchFilter),
     OpenArtist(String),
     /// From Now Playing: open the playing song's artist.
@@ -362,6 +364,8 @@ pub enum UiAction {
     ToggleListView,
     /// From the add sheet: put the song in Liked Songs.
     PickLiked,
+    /// From the add sheet: save the song's album to Albums.
+    PickAlbum,
     /// Save the album to the library, or remove it.
     ToggleSaveAlbum(String),
     /// Follow the artist, or stop following.
@@ -518,6 +522,8 @@ pub enum LibraryUpdate {
         track_uri: String,
         liked: bool,
     },
+    /// A song as Spotify describes it, for one that came without its album or artist.
+    TrackDetails(Track),
     ArtistFound {
         album_uri: String,
         artist: Collection,
@@ -610,6 +616,10 @@ pub enum LibraryRequest {
         edit: PlaylistEdit,
     },
     IsLiked {
+        track_uri: String,
+    },
+    /// Look up a song's album and artist: Sonos names a song without them.
+    TrackDetails {
         track_uri: String,
     },
     /// Look up the artist of an album that was cached without one.

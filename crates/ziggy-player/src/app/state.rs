@@ -365,6 +365,8 @@ pub struct AppState {
     pub artist_albums: HashMap<String, Slot<Vec<Collection>>>,
     /// Track URI being added while the add-to-playlist picker is open.
     pub picker: Option<String>,
+    /// The picked song's Spotify album (URI, name), for the add sheet's album row.
+    pub picker_album: Option<(String, String)>,
     /// The name dialog for a new or renamed playlist.
     pub text_entry: Option<TextEntry>,
     /// Playlist URI whose track list is in edit mode.

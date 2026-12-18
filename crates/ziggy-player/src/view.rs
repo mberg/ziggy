@@ -602,6 +602,8 @@ const WEAK_WIFI: u8 = 40;
 #[derive(Debug, Clone, PartialEq)]
 pub struct PickerView {
     pub playlists: Vec<TileView>,
+    /// The song's Spotify album, offered as "Save album to Albums".
+    pub album: Option<String>,
 }
 
 /// The name dialog for a new or renamed playlist.
@@ -689,6 +691,8 @@ pub struct View {
     pub home: HomeView,
     /// Playlists shows a button to make a new, empty playlist.
     pub can_create_playlist: bool,
+    /// Albums and Artists: a plus that opens search for that kind.
+    pub can_find: bool,
     /// Recent's chips (albums and playlists, or songs) show on its screen.
     pub recent_chips: bool,
     pub recent_songs: bool,
@@ -747,16 +751,19 @@ pub fn build(state: &AppState) -> View {
             }
             _ => status(grid_slot),
         },
-        grid_empty_text: if grid_section == Section::MyMusic {
-            if state.music_share.on {
+        grid_empty_text: match grid_section {
+            Section::MyMusic if state.music_share.on => {
                 "No music on this player yet. Copy some into its shared Music folder, or use ziggy music add from your computer."
-            } else {
+            }
+            Section::MyMusic => {
                 "No music on this player yet. Add some with ziggy music add from your computer, or turn on the shared folder in Settings."
             }
-            .into()
-        } else {
-            String::new()
-        },
+            Section::Albums => "No saved albums yet. Tap + to find some.",
+            Section::Artists => "No artists followed yet. Tap + to find some.",
+            Section::Playlists => "No playlists yet. Tap + to make one.",
+            _ => "Nothing here yet",
+        }
+        .into(),
         my_music_enabled: state.my_music,
         spotify: state.spotify,
         detail: detail(state),
@@ -779,6 +786,7 @@ pub fn build(state: &AppState) -> View {
         artist: artist(state),
         picker: state.picker.as_ref().map(|_| PickerView {
             playlists: own_playlists(state).iter().map(tile).collect(),
+            album: state.picker_album.as_ref().map(|(_, name)| name.clone()),
         }),
         text_entry: state.text_entry.as_ref().map(|entry| TextEntryView {
             title: match &entry.purpose {
@@ -804,6 +812,10 @@ pub fn build(state: &AppState) -> View {
         list_view: state.list_view,
         theme: state.device.saved.theme.unwrap_or(0),
         can_create_playlist: state.screen == Screen::Grid(Section::Playlists),
+        can_find: matches!(
+            state.screen,
+            Screen::Grid(Section::Albums | Section::Artists)
+        ),
         books_enabled: state.books.enabled,
         books: books_view(state),
         book: book_view(state),
@@ -1436,6 +1448,54 @@ mod tests {
         assert_eq!(fmt_ms(0), "0:00");
         assert_eq!(fmt_ms(65_400), "1:05");
         assert_eq!(fmt_ms(3_600_000), "60:00");
+    }
+
+    #[test]
+    fn an_empty_section_says_how_to_fill_it() {
+        let mut c = core();
+        for (section, text) in [
+            (Section::Albums, "No saved albums yet. Tap + to find some."),
+            (
+                Section::Artists,
+                "No artists followed yet. Tap + to find some.",
+            ),
+            (Section::Playlists, "No playlists yet. Tap + to make one."),
+        ] {
+            c.handle(ui(UiAction::ShowSection(section)), 0);
+            c.handle(
+                Input::Library(LibraryUpdate::Section {
+                    section,
+                    items: vec![],
+                }),
+                0,
+            );
+            let v = build(c.state());
+            assert_eq!(v.grid_status, LoadStatus::Empty);
+            assert_eq!(v.grid_empty_text, text);
+        }
+    }
+
+    #[test]
+    fn plus_on_albums_and_artists_searches_for_that_kind() {
+        let mut c = core();
+        for (section, filter) in [
+            (Section::Albums, SearchFilter::Albums),
+            (Section::Artists, SearchFilter::Artists),
+        ] {
+            c.handle(ui(UiAction::ShowSection(section)), 0);
+            assert!(build(c.state()).can_find);
+            c.handle(ui(UiAction::FindForSection), 0);
+            let v = build(c.state());
+            assert_eq!(v.screen, ScreenView::Search);
+            assert_eq!(v.search.filter, filter);
+            assert!(v.keyboard);
+            c.handle(ui(UiAction::CloseSearch), 0);
+            assert_eq!(c.state().screen, crate::app::Screen::Grid(section));
+        }
+        for section in [Section::Playlists, Section::Recent, Section::MyMusic] {
+            c.handle(ui(UiAction::ShowSection(section)), 0);
+            assert!(!build(c.state()).can_find, "{section:?} has no find button");
+        }
     }
 
     // Review focus 2: an empty library.
