@@ -149,6 +149,28 @@ pub struct TransportChange {
     pub track_didl: Option<String>,
 }
 
+/// What a `GetPositionInfo` answer says: the song now playing and how far in.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PositionInfo {
+    pub position_ms: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub track_uri: Option<String>,
+    pub track_didl: Option<String>,
+}
+
+pub fn parse_position_info(vars: &std::collections::HashMap<String, String>) -> PositionInfo {
+    let get = |name: &str| {
+        vars.get(name)
+            .filter(|v| !v.is_empty() && *v != "NOT_IMPLEMENTED")
+    };
+    PositionInfo {
+        position_ms: get("RelTime").and_then(|t| parse_hms(t)),
+        duration_ms: get("TrackDuration").and_then(|t| parse_hms(t)),
+        track_uri: get("TrackURI").cloned(),
+        track_didl: get("TrackMetaData").cloned(),
+    }
+}
+
 /// Reads the `val` attributes of a `LastChange` document by element name.
 fn last_change_values(xml: &str) -> Vec<(String, String)> {
     let Ok(doc) = Document::parse(xml) else {

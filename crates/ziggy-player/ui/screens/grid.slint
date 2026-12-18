@@ -22,6 +22,9 @@ export component GridScreen inherits Rectangle {
     // Playlists: a plus to make a new, empty playlist.
     in property <bool> can-create;
     callback create();
+    // Albums and Artists: a plus that opens search for that kind.
+    in property <bool> can-find;
+    callback find();
     callback play-recent(int);
     property <int> columns: 4;
     property <length> pad: 16px;
@@ -69,6 +72,14 @@ export component GridScreen inherits Rectangle {
         accessible-role: button;
         accessible-label: "New playlist";
         clicked => { root.create(); }
+    }
+    if root.can-find: IconButton {
+        x: root.width - 2 * self.width - 8px;
+        y: 0px;
+        icon: @image-url("../icons/plus.svg");
+        accessible-role: button;
+        accessible-label: "Find more";
+        clicked => { root.find(); }
     }
     // Songs don't have a tile view, so the layout toggle hides for them.
     if !(root.recent-chips && root.recent-songs): IconButton {

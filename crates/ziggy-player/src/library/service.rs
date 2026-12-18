@@ -211,6 +211,11 @@ async fn serve<S: LibrarySource>(
             Ok(None) => tracing::warn!("no artist found named {name:?}"),
             Err(e) => tracing::warn!("finding artist {name:?} failed: {e}"),
         },
+        LibraryRequest::TrackDetails { track_uri } => match source.track(&track_uri).await {
+            Ok(track) => send(LibraryUpdate::TrackDetails(track)),
+            // Only the album row and the artist link depend on this.
+            Err(e) => tracing::warn!("looking up {track_uri} failed: {e}"),
+        },
         LibraryRequest::IsLiked { track_uri } => match source.is_liked(&track_uri).await {
             Ok(liked) => send(LibraryUpdate::Liked { track_uri, liked }),
             // Only the heart depends on this; it stays unknown.

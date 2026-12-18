@@ -196,7 +196,7 @@ async fn run(
                         send(PlayerUpdate::Volume { percent });
                     }
                 },
-                _ = position_tick.tick() => poll(&speaker, &mut seen, &send).await,
+                _ = position_tick.tick() => poll(&speaker, &base, &mut seen, &send).await,
                 _ = renew_tick.tick() => {
                     renew(&speaker, &AV_TRANSPORT, &av_sid).await;
                     if let Some(sid) = &rc_sid {
@@ -213,8 +213,9 @@ async fn run(
     }
 }
 
-/// Asks the speaker for its play state and position, and tells the core what changed.
-async fn poll(speaker: &Speaker, seen: &mut Seen, send: &impl Fn(PlayerUpdate)) {
+/// Asks the speaker for its play state, song and position, and tells the core what changed.
+/// The song is read here too, so a missed event doesn't leave the old title on screen.
+async fn poll(speaker: &Speaker, base: &str, seen: &mut Seen, send: &impl Fn(PlayerUpdate)) {
     let device = speaker.device();
     let Some(service) = device.find_service(&AV_TRANSPORT) else {
         return;
@@ -230,14 +231,16 @@ async fn poll(speaker: &Speaker, seen: &mut Seen, send: &impl Fn(PlayerUpdate)) 
         Ok(mut vars) => vars.remove("CurrentTransportState"),
         Err(_) => return,
     };
-    if let Ok(Some(info)) = speaker.track().await {
-        let position_ms = info.elapsed() * 1000;
-        if position_ms != seen.position_ms {
-            seen.position_ms = position_ms;
-            if seen.playing && state.as_deref() == Some("PLAYING") {
-                send(PlayerUpdate::Position { position_ms });
-            }
-        }
+    if let Ok(vars) = service
+        .action(
+            device.url(),
+            "GetPositionInfo",
+            "<InstanceID>0</InstanceID>",
+        )
+        .await
+    {
+        let info = protocol::parse_position_info(&vars);
+        on_position(&info, state.as_deref(), base, seen, send);
     }
     if state.is_some() && state != seen.state {
         set_state(state.as_deref(), seen, send);
@@ -269,6 +272,47 @@ fn set_state(state: Option<&str>, seen: &mut Seen, send: &impl Fn(PlayerUpdate))
     }
 }
 
+/// Tells the core about the song and position from a `GetPositionInfo` answer.
+fn on_position(
+    info: &protocol::PositionInfo,
+    state: Option<&str>,
+    base: &str,
+    seen: &mut Seen,
+    send: &impl Fn(PlayerUpdate),
+) {
+    if let Some(duration) = info.duration_ms {
+        seen.duration_ms = duration;
+    }
+    if let Some(didl) = &info.track_didl {
+        note_track(didl, info.track_uri.as_deref(), base, seen, send);
+    }
+    if let Some(position_ms) = info.position_ms
+        && position_ms != seen.position_ms
+    {
+        seen.position_ms = position_ms;
+        if seen.playing && state == Some("PLAYING") {
+            send(PlayerUpdate::Position { position_ms });
+        }
+    }
+}
+
+/// Tells the core about a song it hasn't heard of yet.
+fn note_track(
+    didl: &str,
+    track_uri: Option<&str>,
+    base: &str,
+    seen: &mut Seen,
+    send: &impl Fn(PlayerUpdate),
+) {
+    if let Some(track) = protocol::parse_track_didl(didl, track_uri, seen.duration_ms, base)
+        && seen.track_uri.as_deref() != Some(track.uri.as_str())
+    {
+        seen.track_uri = Some(track.uri.clone());
+        seen.position_ms = 0;
+        send(PlayerUpdate::TrackChanged(track));
+    }
+}
+
 fn on_transport(
     change: &protocol::TransportChange,
     base: &str,
@@ -278,14 +322,8 @@ fn on_transport(
     if let Some(duration) = change.duration_ms {
         seen.duration_ms = duration;
     }
-    if let Some(didl) = &change.track_didl
-        && let Some(track) =
-            protocol::parse_track_didl(didl, change.track_uri.as_deref(), seen.duration_ms, base)
-        && seen.track_uri.as_deref() != Some(track.uri.as_str())
-    {
-        seen.track_uri = Some(track.uri.clone());
-        seen.position_ms = 0;
-        send(PlayerUpdate::TrackChanged(track));
+    if let Some(didl) = &change.track_didl {
+        note_track(didl, change.track_uri.as_deref(), base, seen, send);
     }
     if let Some(mode) = &change.play_mode {
         let (shuffle, repeat) = protocol::parse_play_mode(mode);
@@ -422,5 +460,84 @@ async fn apply(
                 })
                 .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn didl(id: &str, title: &str) -> String {
+        format!(
+            r#"<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><res duration="0:03:51">x-sonos-spotify:spotify%3atrack%3a{id}?sid=12</res><dc:title>{title}</dc:title><dc:creator>Someone</dc:creator><upnp:album>An Album</upnp:album></item></DIDL-Lite>"#
+        )
+    }
+
+    fn position_answer(id: &str, title: &str, at: &str) -> protocol::PositionInfo {
+        let vars: HashMap<String, String> = [
+            ("RelTime", at.to_string()),
+            ("TrackDuration", "0:03:51".to_string()),
+            (
+                "TrackURI",
+                format!("x-sonos-spotify:spotify%3atrack%3a{id}?sid=12"),
+            ),
+            ("TrackMetaData", didl(id, title)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        protocol::parse_position_info(&vars)
+    }
+
+    #[test]
+    fn polling_notices_a_new_song_when_events_are_missed() {
+        let sent = RefCell::new(Vec::new());
+        let send = |u: PlayerUpdate| sent.borrow_mut().push(u);
+        let mut seen = Seen {
+            playing: true,
+            state: Some("PLAYING".into()),
+            ..Seen::default()
+        };
+        let base = "http://10.0.0.5:1400";
+        let songs = |sent: &RefCell<Vec<PlayerUpdate>>| -> Vec<String> {
+            sent.borrow()
+                .iter()
+                .filter_map(|u| match u {
+                    PlayerUpdate::TrackChanged(t) => Some(t.name.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        on_position(
+            &position_answer("A1", "First", "0:00:05"),
+            Some("PLAYING"),
+            base,
+            &mut seen,
+            &send,
+        );
+        on_position(
+            &position_answer("A1", "First", "0:00:06"),
+            Some("PLAYING"),
+            base,
+            &mut seen,
+            &send,
+        );
+        assert_eq!(songs(&sent), ["First"], "the same song is reported once");
+        on_position(
+            &position_answer("B2", "Second", "0:00:01"),
+            Some("PLAYING"),
+            base,
+            &mut seen,
+            &send,
+        );
+        assert_eq!(songs(&sent), ["First", "Second"]);
+        assert!(
+            sent.borrow()
+                .contains(&PlayerUpdate::Position { position_ms: 1_000 })
+        );
     }
 }

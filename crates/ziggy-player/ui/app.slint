@@ -140,10 +140,12 @@ export component AppWindow inherits Window {
     in property <int> home-bar-level;
     in property <bool> home-bar-on;
     in property <bool> can-create-playlist;
+    in property <bool> can-find;
     in property <bool> recent-songs;
     in property <[TileData]> recent-song-rows;
     in property <bool> picker-open;
     in property <[TileData]> picker-playlists;
+    in property <string> picker-album;
     in property <bool> name-open;
     in property <string> name-title;
     in property <string> name-text;
@@ -207,10 +209,12 @@ export component AppWindow inherits Window {
     callback home-bar-toggle();
     callback home-bar-close();
     callback create-playlist();
+    callback find-for-section();
     callback play-recent(int);
     callback toggle-save-album(string);
     callback toggle-follow(string);
     callback pick-liked();
+    callback pick-album();
     callback rename-device();
     callback find-speakers();
     callback power-off();
@@ -264,6 +268,8 @@ export component AppWindow inherits Window {
         recent-chips: root.recent-chips;
         can-create: root.can-create-playlist;
         create => { root.create-playlist(); }
+        can-find: root.can-find;
+        find => { root.find-for-section(); }
         recent-songs: root.recent-songs;
         songs: root.recent-song-rows;
         set-recent-songs(b) => { root.set-recent-songs(b); }
@@ -316,6 +322,7 @@ export component AppWindow inherits Window {
         add-song(uri) => { root.open-picker(uri); }
         clear => { root.clear-search(); }
         open-keyboard => { root.open-keyboard(); }
+        close-keyboard => { root.close-keyboard(); }
         voice: root.voice-enabled;
         listen => { root.listen(); }
         close => { root.close-search(); }
@@ -336,6 +343,7 @@ export component AppWindow inherits Window {
         message: root.books-message;
         open-book(id) => { root.open-book(id); }
         open-keyboard => { root.open-keyboard(); }
+        close-keyboard => { root.close-keyboard(); }
     }
     BookScreen {
         x: Theme.rail-width;
@@ -511,6 +519,8 @@ export component AppWindow inherits Window {
         pick(uri) => { root.pick-playlist(uri); }
         new-playlist => { root.new-playlist(); }
         pick-liked => { root.pick-liked(); }
+        album: root.picker-album;
+        pick-album => { root.pick-album(); }
         close => { root.close-picker(); }
     }
     if root.name-open: NameDialog {

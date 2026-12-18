@@ -1107,6 +1107,33 @@ fn heart_likes_the_playing_song_and_undoes_on_failure() {
 }
 
 #[test]
+fn a_finished_like_reloads_liked_songs() {
+    // Liked Songs isn't loaded yet: liking still has to refresh it from Spotify, or the
+    // cached (empty) list keeps showing for half an hour.
+    let mut c = editor();
+    c.handle(Input::Player(PlayerUpdate::TrackChanged(track(5))), 0);
+    c.handle(
+        Input::Library(LibraryUpdate::Liked {
+            track_uri: "spotify:track:t5".into(),
+            liked: false,
+        }),
+        0,
+    );
+    let fx = c.handle(ui(UiAction::ToggleLike), 0);
+    let (id, _) = edit_of(&fx);
+    let fx = c.handle(
+        Input::Library(LibraryUpdate::EditDone {
+            id,
+            outcome: EditOutcome::Done,
+        }),
+        0,
+    );
+    assert!(fx.contains(&Effect::Library(LibraryRequest::ReloadTracks {
+        collection_uri: LIKED_URI.into()
+    })));
+}
+
+#[test]
 fn list_view_toggles() {
     let mut c = core();
     assert!(!c.state().list_view);
@@ -1264,6 +1291,77 @@ fn liked_songs_in_the_add_sheet_likes_the_song() {
         c.state().notice,
         Some(Notice::AlreadyIn("Liked Songs".into()))
     );
+}
+
+#[test]
+fn the_album_row_in_the_add_sheet_saves_the_songs_album() {
+    let mut c = editor();
+    c.handle(Input::Player(PlayerUpdate::TrackChanged(track(5))), 0);
+    c.handle(ui(UiAction::OpenPicker("spotify:track:t5".into())), 0);
+    assert_eq!(
+        crate::view::build(c.state())
+            .picker
+            .unwrap()
+            .album
+            .as_deref(),
+        Some("Album")
+    );
+    let fx = c.handle(ui(UiAction::PickAlbum), 0);
+    assert_eq!(
+        edit_of(&fx).1,
+        PlaylistEdit::SaveAlbum {
+            album_uri: "spotify:album:a1".into()
+        }
+    );
+    assert_eq!(c.state().picker, None);
+    assert_eq!(c.state().notice, Some(Notice::AddedTo("Albums".into())));
+    // Already saved: nothing to do.
+    c.handle(ui(UiAction::OpenPicker("spotify:track:t5".into())), 0);
+    assert!(c.handle(ui(UiAction::PickAlbum), 0).is_empty());
+    assert_eq!(c.state().notice, Some(Notice::AlreadyIn("Albums".into())));
+}
+
+#[test]
+fn a_sonos_song_gets_its_album_from_spotify_for_the_add_sheet() {
+    // Sonos names the song but not its album or artist.
+    let mut c = editor();
+    let mut song = track(7);
+    song.album_uri = None;
+    song.artist_uri = None;
+    let fx = c.handle(Input::Player(PlayerUpdate::TrackChanged(song)), 0);
+    assert!(fx.contains(&Effect::Library(LibraryRequest::TrackDetails {
+        track_uri: "spotify:track:t7".into()
+    })));
+    c.handle(
+        Input::Library(LibraryUpdate::TrackDetails(Track {
+            album: "Spotify's Album".into(),
+            ..track(7)
+        })),
+        0,
+    );
+    let playing = c.state().playback.track.clone().unwrap();
+    assert_eq!(playing.album_uri.as_deref(), Some("spotify:album:a1"));
+    assert_eq!(playing.artist_uri.as_deref(), Some("spotify:artist:r1"));
+    assert_eq!(playing.album, "Album", "what Sonos showed stays");
+    c.handle(ui(UiAction::OpenPicker("spotify:track:t7".into())), 0);
+    assert_eq!(
+        crate::view::build(c.state())
+            .picker
+            .unwrap()
+            .album
+            .as_deref(),
+        Some("Album")
+    );
+}
+
+#[test]
+fn a_song_without_a_spotify_album_has_no_album_row() {
+    let mut c = editor();
+    let mut song = track(6);
+    song.album_uri = None;
+    c.handle(Input::Player(PlayerUpdate::TrackChanged(song)), 0);
+    c.handle(ui(UiAction::OpenPicker("spotify:track:t6".into())), 0);
+    assert_eq!(crate::view::build(c.state()).picker.unwrap().album, None);
 }
 
 #[test]

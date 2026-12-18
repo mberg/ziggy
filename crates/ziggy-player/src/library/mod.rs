@@ -79,6 +79,11 @@ pub trait LibrarySource: Send + Sync + 'static {
         let _ = track_uri;
         async { Err(FetchError::NotFound) }
     }
+    /// One song, with its album and artist.
+    fn track(&self, track_uri: &str) -> impl Future<Output = Result<Track, FetchError>> + Send {
+        let _ = track_uri;
+        async { Err(FetchError::NotFound) }
+    }
     /// The artist with this name, found by search; for albums cached without their artist.
     fn find_artist(
         &self,

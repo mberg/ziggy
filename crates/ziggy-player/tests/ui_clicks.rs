@@ -416,6 +416,83 @@ fn ui_clicks() {
             .await;
         assert_eq!(typed.borrow().as_str(), "Ki");
 
+        // Search: scrolling the results hides the keyboard; new results while typing don't.
+        window.set_screen(ScreenKind::Search);
+        window.set_keyboard_open(true);
+        window.set_search_query("be".into());
+        window.set_search_state(ziggy_player::LoadState::Ready);
+        let rows = |n: usize| {
+            slint::ModelRc::new(slint::VecModel::from(
+                (0..n)
+                    .map(|i| ziggy_player::SearchRowData {
+                        kind: 1,
+                        title: format!("Song {i}").into(),
+                        uri: format!("spotify:track:{i}").into(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        let closed = Rc::new(Cell::new(0));
+        let c = closed.clone();
+        window.on_close_keyboard(move || c.set(c.get() + 1));
+        window.set_search_rows(rows(30));
+        slint::platform::update_timers_and_animations();
+        window.set_search_rows(rows(3));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(closed.get(), 0, "new results leave the keyboard open");
+        window.set_search_rows(rows(30));
+        slint::platform::update_timers_and_animations();
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(400.0, 170.0),
+                delta_x: 0.0,
+                delta_y: -200.0,
+            });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(closed.get(), 1, "scrolling the results hides the keyboard");
+        // Clear sits left of the microphone, so it isn't beside the close button.
+        window.set_voice_enabled(true);
+        slint::platform::update_timers_and_animations();
+        let clear_x = visible_by_label(&window, "Clear search")
+            .absolute_position()
+            .x;
+        let mic_x = visible_by_label(&window, "Ask by voice")
+            .absolute_position()
+            .x;
+        assert!(
+            clear_x < mic_x,
+            "clear at x={clear_x}, microphone at x={mic_x}"
+        );
+        window.set_voice_enabled(false);
+        window.set_keyboard_open(false);
+        window.set_screen(ScreenKind::Grid);
+
+        // The add sheet: the song's album can be saved from it.
+        window.set_picker_album("Graceland".into());
+        window.set_picker_open(true);
+        let saved = Rc::new(Cell::new(0));
+        let sv = saved.clone();
+        window.on_pick_album(move || sv.set(sv.get() + 1));
+        visible_by_label(&window, "Save album: Graceland")
+            .single_click(PointerEventButton::Left)
+            .await;
+        assert_eq!(saved.get(), 1, "the album row saves the album");
+        window.set_picker_open(false);
+        window.set_picker_album("".into());
+
+        // Albums and Artists: the plus opens search.
+        window.set_can_find(true);
+        let found = Rc::new(Cell::new(0));
+        let f = found.clone();
+        window.on_find_for_section(move || f.set(f.get() + 1));
+        visible_by_label(&window, "Find more")
+            .single_click(PointerEventButton::Left)
+            .await;
+        assert_eq!(found.get(), 1, "the plus opens search");
+        window.set_can_find(false);
+
         slint::quit_event_loop().unwrap();
     })
     .unwrap();

@@ -167,15 +167,7 @@ impl Core {
                     self.notify(Notice::Voice("Nothing is playing".into()), now_ms);
                     return;
                 };
-                if self.in_library(&album_uri, Section::Albums) {
-                    self.notify(
-                        Notice::AlreadyIn(Section::Albums.title().to_string()),
-                        now_ms,
-                    );
-                } else {
-                    // Says "Added to Albums" itself.
-                    self.on_ui(UiAction::ToggleSaveAlbum(album_uri), now_ms, fx);
-                }
+                self.save_album(album_uri, now_ms, fx);
             }
             VoiceCommand::AddToPlaylist {
                 uri: playlist_uri,

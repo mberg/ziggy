@@ -185,6 +185,7 @@ impl Core {
             keyboard_open: false,
             artist_albums: Default::default(),
             picker: None,
+            picker_album: None,
             text_entry: None,
             editing: None,
             confirm_delete: None,
@@ -483,7 +484,8 @@ impl Core {
     /// After an edit settles, reload what it touched so the cache matches Spotify.
     fn reload(&mut self, undo: &Undo, fx: &mut Vec<Effect>) {
         for (uri, _) in &undo.tracks {
-            if !uri.starts_with("ziggy:") {
+            // A new playlist's placeholder isn't on Spotify yet; Liked Songs (ziggy:liked) is.
+            if !uri.starts_with("ziggy:new:") {
                 self.state.tracks.entry(uri.clone()).or_default().loading = true;
                 fx.push(Effect::Library(LibraryRequest::ReloadTracks {
                     collection_uri: uri.clone(),
@@ -970,6 +972,19 @@ impl Core {
         })
     }
 
+    /// Saves an album, or says it's already in Albums.
+    pub(crate) fn save_album(&mut self, album_uri: String, now_ms: u64, fx: &mut Vec<Effect>) {
+        if self.in_library(&album_uri, Section::Albums) {
+            self.notify(
+                Notice::AlreadyIn(Section::Albums.title().to_string()),
+                now_ms,
+            );
+        } else {
+            // Says "Added to Albums" itself.
+            self.toggle_in_library(album_uri, Section::Albums, now_ms, fx);
+        }
+    }
+
     /// Saves or removes an album (`Section::Albums`), or follows or unfollows an artist
     /// (`Section::Artists`), updating that section at once.
     fn toggle_in_library(
@@ -1154,6 +1169,15 @@ impl Core {
                 self.state.back_stack.clear();
                 self.state.screen = Screen::Settings;
             }
+            UiAction::FindForSection => {
+                let filter = match self.state.screen {
+                    Screen::Grid(Section::Albums) => SearchFilter::Albums,
+                    Screen::Grid(Section::Artists) => SearchFilter::Artists,
+                    _ => SearchFilter::All,
+                };
+                self.on_ui(UiAction::ShowSection(Section::Search), now_ms, fx);
+                self.state.search.filter = filter;
+            }
             UiAction::ShowSection(Section::Search) => {
                 if self.state.section != Section::Search {
                     self.before_search = self.state.section;
@@ -1299,7 +1323,14 @@ impl Core {
                 }
             }
             UiAction::CancelText => self.state.text_entry = None,
-            UiAction::OpenPicker(track_uri) => self.state.picker = Some(track_uri),
+            UiAction::OpenPicker(track_uri) => {
+                self.state.picker_album = self.find_track(&track_uri).and_then(|t| {
+                    t.album_uri
+                        .filter(|uri| uri.starts_with("spotify:album:"))
+                        .map(|uri| (uri, t.album))
+                });
+                self.state.picker = Some(track_uri);
+            }
             UiAction::ClosePicker => self.state.picker = None,
             UiAction::PickPlaylist(playlist_uri) => self.add_to_playlist(playlist_uri, now_ms, fx),
             UiAction::OpenBook(id) => {
@@ -1396,6 +1427,12 @@ impl Core {
             UiAction::ConfirmDelete => self.delete_playlist(now_ms, fx),
             UiAction::ToggleLike => self.toggle_like(now_ms, fx),
             UiAction::PickLiked => self.like_picked(now_ms, fx),
+            UiAction::PickAlbum => {
+                self.state.picker = None;
+                if let Some((album_uri, _)) = self.state.picker_album.take() {
+                    self.save_album(album_uri, now_ms, fx);
+                }
+            }
             UiAction::ToggleSaveAlbum(uri) => {
                 self.toggle_in_library(uri, Section::Albums, now_ms, fx)
             }
@@ -1636,12 +1673,27 @@ impl Core {
                 }
                 let details_came =
                     shown.is_some_and(|t| t.name.is_empty()) && !track.name.is_empty();
+                // The same song again: keep the album and artist already looked up.
+                let same_song = shown.is_some();
+                if let Some(known) = shown.filter(|_| track.album_uri.is_none()) {
+                    track.album_uri.clone_from(&known.album_uri);
+                    track.artist_uri.clone_from(&known.artist_uri);
+                }
                 // A song is kept in the history once its name is known.
                 if !track.name.is_empty() {
                     self.log_track(&track, now_ms, fx);
                 }
                 if !self.knows_saved(&track.uri) {
                     fx.push(Effect::Library(LibraryRequest::IsLiked {
+                        track_uri: track.uri.clone(),
+                    }));
+                }
+                // Sonos names the song but not its album or artist: ask Spotify, once per song.
+                if track.album_uri.is_none()
+                    && track.uri.starts_with("spotify:track:")
+                    && !same_song
+                {
+                    fx.push(Effect::Library(LibraryRequest::TrackDetails {
                         track_uri: track.uri.clone(),
                     }));
                 }
@@ -1757,6 +1809,26 @@ impl Core {
                 self.state.online = true;
             }
             LibraryUpdate::EditDone { id, outcome } => self.edit_done(id, outcome, fx),
+            LibraryUpdate::TrackDetails(details) => {
+                if let Some(playing) = self
+                    .state
+                    .playback
+                    .track
+                    .as_mut()
+                    .filter(|t| t.uri == details.uri)
+                {
+                    // Fill in only what's missing; what the speaker shows stays.
+                    if playing.album_uri.is_none() {
+                        playing.album_uri = details.album_uri;
+                    }
+                    if playing.artist_uri.is_none() {
+                        playing.artist_uri = details.artist_uri;
+                    }
+                    if playing.album.is_empty() {
+                        playing.album = details.album;
+                    }
+                }
+            }
             LibraryUpdate::Liked { track_uri, liked } => {
                 self.state.liked.insert(track_uri, liked);
             }

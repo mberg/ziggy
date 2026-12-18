@@ -15,6 +15,15 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Mutex;
 
+/// Google's token endpoint answered and turned the account down: deleted, disabled or a revoked
+/// key. Kept apart from not reaching Google at all, so the screen doesn't say "No internet".
+#[derive(Debug, thiserror::Error)]
+#[error("Google refused the service account ({status}): {body}")]
+pub struct Refused {
+    pub status: u16,
+    pub body: String,
+}
+
 const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
@@ -115,9 +124,14 @@ impl ServiceAccount {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(anyhow!(
-                "Google refused the service account ({status}): {body}"
-            ));
+            if status.is_client_error() {
+                return Err(Refused {
+                    status: status.as_u16(),
+                    body,
+                }
+                .into());
+            }
+            return Err(anyhow!("Google's sign-in failed ({status}): {body}"));
         }
         let reply: Reply = response.json().await?;
         // Renew a few minutes early.

@@ -308,10 +308,22 @@ pub enum AskError {
     Offline,
     #[error("Voice isn't set up: the Gemini key was refused")]
     BadKey,
+    #[error("Voice isn't set up: Google refused the service account key")]
+    AccountRefused,
     #[error("Gemini is busy, try again")]
     Busy,
     #[error("Couldn't ask Gemini (HTTP {0})")]
     Http(u16),
+}
+
+/// What the screen says when the Vertex AI sign-in fails: a refused account is a setup problem,
+/// anything else most likely means Google couldn't be reached.
+fn sign_in_error(e: &anyhow::Error) -> AskError {
+    if e.downcast_ref::<super::google_auth::Refused>().is_some() {
+        AskError::AccountRefused
+    } else {
+        AskError::Offline
+    }
 }
 
 /// How requests reach Gemini.
@@ -361,7 +373,7 @@ impl Gemini {
             Backend::Vertex { account, location } => {
                 let token = account.token(&self.http).await.map_err(|e| {
                     tracing::warn!("Vertex AI sign-in failed: {e:#}");
-                    AskError::Offline
+                    sign_in_error(&e)
                 })?;
                 let host = if location == "global" {
                     VERTEX_HOST.to_string()
@@ -424,6 +436,23 @@ mod tests {
         json!({"candidates": [{"content": {"role": "model", "parts": [
             {"functionCall": {"name": name, "args": args}}
         ]}}]})
+    }
+
+    #[test]
+    fn a_refused_service_account_is_not_reported_as_offline() {
+        let refused = anyhow::Error::from(super::super::google_auth::Refused {
+            status: 400,
+            body: r#"{"error":"invalid_grant","error_description":"Invalid grant: account not found"}"#
+                .into(),
+        });
+        let error = sign_in_error(&refused);
+        assert!(matches!(error, AskError::AccountRefused));
+        assert_eq!(
+            error.to_string(),
+            "Voice isn't set up: Google refused the service account key"
+        );
+        let unreachable = anyhow::anyhow!("error sending request");
+        assert!(matches!(sign_in_error(&unreachable), AskError::Offline));
     }
 
     #[test]

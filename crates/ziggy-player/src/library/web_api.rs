@@ -1005,6 +1005,14 @@ impl<H: Http, T: TokenSource> LibrarySource for WebApi<H, T> {
         }
     }
 
+    async fn track(&self, track_uri: &str) -> Result<Track, FetchError> {
+        let id = track_uri
+            .strip_prefix("spotify:track:")
+            .ok_or(FetchError::NotFound)?;
+        let found: TrackObj = decode(self.get(&format!("/tracks/{id}")).await?)?;
+        to_track(found, None).ok_or(FetchError::NotFound)
+    }
+
     async fn is_liked(&self, track_uri: &str) -> Result<bool, FetchError> {
         let path = format!("/me/library/contains?uris={}", encode_query(track_uri));
         let found: Vec<bool> = decode(self.get(&path).await?)?;
@@ -1138,6 +1146,24 @@ mod tests {
 
     fn api(http: FakeHttp) -> WebApi<FakeHttp, CountingTokens> {
         WebApi::with_base(http, CountingTokens::default(), BASE)
+    }
+
+    #[tokio::test]
+    async fn a_song_looked_up_by_uri_has_its_album_and_artist() {
+        let http = FakeHttp::default().on(
+            "/tracks/t1",
+            Ok(json!({
+                "uri": "spotify:track:t1",
+                "name": "Doors",
+                "duration_ms": 231000,
+                "artists": [{"name": "Noah Kahan", "uri": "spotify:artist:r1"}],
+                "album": {"uri": "spotify:album:a1", "name": "The Great Divide", "images": []}
+            })),
+        );
+        let track = api(http).track("spotify:track:t1").await.unwrap();
+        assert_eq!(track.album_uri.as_deref(), Some("spotify:album:a1"));
+        assert_eq!(track.artist_uri.as_deref(), Some("spotify:artist:r1"));
+        assert_eq!(track.album, "The Great Divide");
     }
 
     fn api_after_restart(http: FakeHttp) -> WebApi<FakeHttp, CountingTokens> {
