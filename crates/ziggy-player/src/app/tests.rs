@@ -19,6 +19,7 @@ pub(crate) fn config() -> CoreConfig {
         voice: true,
         home: Vec::new(),
         airplay: false,
+        wifi_picker: true,
         spotify: true,
         my_music: false,
         music_share_available: false,
@@ -51,6 +52,7 @@ pub(crate) fn track(n: u32) -> Track {
         duration_ms: 180_000,
         album_uri: Some("spotify:album:a1".into()),
         artist_uri: Some("spotify:artist:r1".into()),
+        position: None,
     }
 }
 
@@ -1028,6 +1030,128 @@ fn move_reorders_and_sends_the_snapshot() {
         c.handle(ui(UiAction::MoveTrack { from: 0, to: 9 }), 0)
             .is_empty()
     );
+}
+
+/// Songs at 1, 2, 4 and 5 on Spotify; 0 and 3 are a podcast and a local file.
+fn with_hidden_entries(c: &mut Core) {
+    let tracks = [1, 2, 4, 5]
+        .map(|p| Track {
+            position: Some(p),
+            ..track(p)
+        })
+        .to_vec();
+    let collection_uri = "spotify:playlist:p1".into();
+    c.handle(
+        Input::Library(LibraryUpdate::Tracks {
+            collection_uri,
+            tracks,
+        }),
+        0,
+    );
+    c.handle(
+        ui(UiAction::OpenCollection("spotify:playlist:p1".into())),
+        0,
+    );
+    c.handle(ui(UiAction::EditPlaylist("spotify:playlist:p1".into())), 0);
+}
+
+fn positions(c: &Core) -> Vec<(String, u32)> {
+    c.state().tracks["spotify:playlist:p1"]
+        .data
+        .iter()
+        .flat_map(|t| t.iter())
+        .map(|t| (t.name.clone(), t.position.unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_song_after_hidden_entries_plays_from_its_place_on_spotify() {
+    let mut c = editor();
+    with_hidden_entries(&mut c);
+    let fx = c.handle(
+        ui(UiAction::PlayTrack {
+            collection_uri: "spotify:playlist:p1".into(),
+            index: 2,
+        }),
+        0,
+    );
+    assert!(fx.contains(&Effect::Player(PlayerCommand::Load {
+        context_uri: "spotify:playlist:p1".into(),
+        start_index: Some(4),
+        start_uri: None,
+        shuffle: false,
+    })));
+    let playing = c.state().playback.track.clone().unwrap();
+    assert_eq!((playing.name.as_str(), playing.position), ("Song 4", None));
+}
+
+#[test]
+fn moves_and_removals_count_hidden_entries_too() {
+    let mut c = editor();
+    with_hidden_entries(&mut c);
+    let fx = c.handle(ui(UiAction::MoveTrack { from: 0, to: 2 }), 0);
+    let PlaylistEdit::Move { from, to, .. } = edit_of(&fx).1 else {
+        panic!("not a move");
+    };
+    assert_eq!((from, to), (1, 4));
+    // Spotify's list is now: podcast, 2, local file, 4, 1, 5.
+    let named = |list: &[(u32, u32)]| -> Vec<(String, u32)> {
+        list.iter()
+            .map(|(n, p)| (format!("Song {n}"), *p))
+            .collect()
+    };
+    assert_eq!(positions(&c), named(&[(2, 1), (4, 3), (1, 4), (5, 5)]));
+    c.handle(ui(UiAction::MoveTrack { from: 3, to: 1 }), 0);
+    // Now: podcast, 2, local file, 5, 4, 1.
+    assert_eq!(positions(&c), named(&[(2, 1), (5, 3), (4, 4), (1, 5)]));
+    c.handle(ui(UiAction::RemoveTrack(1)), 0);
+    assert_eq!(positions(&c), named(&[(2, 1), (4, 3), (1, 4)]));
+}
+
+#[test]
+fn a_song_missing_from_a_cut_short_liked_list_is_asked_about() {
+    let asks = |loaded: u32, playing: u32| {
+        let mut c = core();
+        with_tracks(&mut c, LIKED_URI, loaded);
+        let fx = c.handle(Input::Player(PlayerUpdate::TrackChanged(track(playing))), 0);
+        fx.iter()
+            .any(|e| matches!(e, Effect::Library(LibraryRequest::IsLiked { .. })))
+    };
+    assert!(!asks(3, 9), "the whole list is loaded, so it isn't liked");
+    assert!(asks(500, 900), "there may be more than was loaded");
+    assert!(asks(499, 900), "one that can't be used was left out");
+    assert!(!asks(500, 9), "it's in what was loaded");
+}
+
+#[test]
+fn lists_opened_long_ago_are_let_go_and_load_again_on_the_way_back() {
+    let mut c = core();
+    with_tracks(&mut c, LIKED_URI, 3);
+    for i in 0..200 {
+        let uri = format!("spotify:album:x{i}");
+        c.handle(ui(UiAction::OpenCollection(uri.clone())), 0);
+        with_tracks(&mut c, &uri, 3);
+    }
+    let tracks = &c.state().tracks;
+    assert!(tracks.len() <= 32, "{} lists kept", tracks.len());
+    assert!(tracks.contains_key(LIKED_URI));
+    assert!(tracks.contains_key("spotify:album:x199"));
+    assert!(tracks.contains_key("spotify:album:x198"), "one step back");
+    let mut asked = 0;
+    for _ in 0..199 {
+        let fx = c.handle(ui(UiAction::Back), 0);
+        let Screen::Detail(uri) = c.state().screen.clone() else {
+            continue;
+        };
+        if fx.iter().any(|e| {
+            matches!(e, Effect::Library(LibraryRequest::Tracks { collection_uri }) if *collection_uri == uri)
+        }) {
+            asked += 1;
+        } else {
+            assert!(c.state().tracks[&uri].data.is_some(), "{uri} stays empty");
+        }
+    }
+    assert!(asked > 100, "{asked}");
 }
 
 #[test]
@@ -2534,6 +2658,7 @@ fn local_track(n: u32) -> Track {
         duration_ms: 120_000,
         album_uri: Some("local:album:a".into()),
         artist_uri: Some("local:artist:b".into()),
+        position: None,
     }
 }
 
@@ -2743,4 +2868,313 @@ fn voice_on_a_card_only_player_searches_the_card() {
         Effect::Player(PlayerCommand::Load { context_uri, .. }) if context_uri == "local:album:a"
     )), "{fx:?}");
     assert!(!core.voice_context().spotify);
+}
+
+// ---- Wi-Fi picker ----
+
+fn wifi_network(name: &str, security: WifiSecurity, saved: bool) -> WifiNetwork {
+    WifiNetwork {
+        name: name.into(),
+        signal: 60,
+        security,
+        in_use: name == "Home",
+        saved,
+    }
+}
+
+/// Settings open, with the networks found.
+fn wifi_core() -> Core {
+    let mut c = core();
+    c.handle(ui(UiAction::ShowSection(Section::Settings)), 0);
+    assert_eq!(
+        c.handle(ui(UiAction::FindWifi), 0),
+        [Effect::Wifi(WifiCommand::Search)]
+    );
+    assert!(c.handle(ui(UiAction::FindWifi), 0).is_empty(), "only once");
+    c.handle(
+        Input::WifiPicker(WifiUpdate::Found(vec![
+            wifi_network("Home", WifiSecurity::Wpa, true),
+            wifi_network("Cabin", WifiSecurity::Wpa3, true),
+            wifi_network("Next Door", WifiSecurity::Wpa, false),
+            wifi_network("Cafe", WifiSecurity::Open, false),
+            wifi_network("Office", WifiSecurity::Unsupported, false),
+        ])),
+        0,
+    );
+    c
+}
+
+fn wifi_join(network: &str, security: WifiSecurity, password: Option<&str>) -> Effect {
+    Effect::Wifi(WifiCommand::Join {
+        network: network.into(),
+        security,
+        password: password.map(Into::into),
+    })
+}
+
+#[test]
+fn wifi_networks_are_listed_with_what_joining_takes() {
+    let c = wifi_core();
+    let s = crate::view::build(c.state()).settings;
+    assert!(s.wifi_picker && !s.wifi_searching);
+    let rows: Vec<_> = s
+        .wifi_networks
+        .iter()
+        .map(|r| (r.name.as_str(), r.status.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Home", "In use"),
+            ("Cabin", "Saved · 60%"),
+            ("Next Door", "60%"),
+            ("Cafe", "No password · 60%"),
+            ("Office", "Can't join · 60%"),
+        ]
+    );
+}
+
+#[test]
+fn a_new_wifi_network_asks_for_its_password_then_restarts_once_joined() {
+    let mut c = wifi_core();
+    assert!(
+        c.handle(ui(UiAction::PickWifi("Next Door".into())), 0)
+            .is_empty()
+    );
+    for key in ["p", "4", "$", " "] {
+        c.handle(ui(UiAction::KeyPressed(key.into())), 0);
+    }
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert_eq!(entry.title, "Wi-Fi password for Next Door");
+    assert_eq!(
+        (entry.text.as_str(), entry.show_label.as_str()),
+        ("••••", "Show")
+    );
+    c.handle(ui(UiAction::ToggleTextShown), 0);
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert_eq!(
+        (entry.text.as_str(), entry.show_label.as_str()),
+        ("p4$ ", "Hide")
+    );
+
+    // Too short: the field stays open and says why.
+    assert!(c.handle(ui(UiAction::KeyboardDone), 0).is_empty());
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert!(entry.note.contains("8 to 63"));
+
+    c.handle(ui(UiAction::KeyPressed("word".into())), 0);
+    assert_eq!(
+        c.handle(ui(UiAction::KeyboardDone), 0),
+        [wifi_join("Next Door", WifiSecurity::Wpa, Some("p4$ word"))]
+    );
+    assert_eq!(c.state().text_entry, None);
+    assert!(crate::view::build(c.state()).settings.wifi_joining);
+    assert!(
+        c.handle(ui(UiAction::PickWifi("Cabin".into())), 0)
+            .is_empty(),
+        "one at a time"
+    );
+    assert!(c.handle(ui(UiAction::Reconnect), 0).is_empty());
+
+    let fx = c.handle(Input::WifiPicker(WifiUpdate::Joined("Next Door".into())), 0);
+    assert_eq!(fx, [Effect::ApplySettings(c.state().device.saved.clone())]);
+    let s = crate::view::build(c.state()).settings;
+    assert_eq!(s.wifi_message, "Joined Next Door. Restarting the player…");
+    assert_eq!(s.wifi_networks[2].status, "In use");
+    assert_eq!(s.wifi_networks[0].status, "Saved · 60%");
+}
+
+#[test]
+fn saved_and_open_wifi_networks_join_without_asking() {
+    let mut c = wifi_core();
+    assert_eq!(
+        c.handle(ui(UiAction::PickWifi("Cabin".into())), 0),
+        [wifi_join("Cabin", WifiSecurity::Wpa3, None)]
+    );
+    c.handle(Input::WifiPicker(WifiUpdate::JoinFailed("Cabin".into())), 0);
+    // Its saved password may be out of date, so a new one can be typed.
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert!(entry.note.contains("password has changed"));
+    c.handle(ui(UiAction::CancelText), 0);
+    assert!(!c.state().device.restarting);
+    assert_eq!(
+        c.handle(ui(UiAction::PickWifi("open\nCafe".into())), 0),
+        [wifi_join("Cafe", WifiSecurity::Open, None)]
+    );
+}
+
+#[test]
+fn a_wrong_wifi_password_asks_again() {
+    let mut c = wifi_core();
+    // The saved password was changed on the router.
+    c.handle(ui(UiAction::PickWifi("Cabin".into())), 0);
+    c.handle(
+        Input::WifiPicker(WifiUpdate::WrongPassword("Cabin".into())),
+        0,
+    );
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert_eq!(entry.text, "");
+    assert_eq!(entry.note, "Cabin didn't accept that password. Try again.");
+    c.handle(ui(UiAction::KeyPressed("new password".into())), 0);
+    assert_eq!(
+        c.handle(ui(UiAction::KeyboardDone), 0),
+        [wifi_join("Cabin", WifiSecurity::Wpa3, Some("new password"))]
+    );
+
+    // Typing something else when the answer comes: only a message, and nothing is lost.
+    c.handle(ui(UiAction::RenameDevice), 0);
+    let before = c.state().text_entry.clone();
+    c.handle(
+        Input::WifiPicker(WifiUpdate::WrongPassword("Cabin".into())),
+        0,
+    );
+    assert_eq!(c.state().text_entry, before);
+    assert!(c.state().device.wifi_picker.message.is_some());
+}
+
+#[test]
+fn the_network_in_use_and_ones_ziggy_cant_join_do_nothing() {
+    let mut c = wifi_core();
+    assert!(
+        c.handle(ui(UiAction::PickWifi("Home".into())), 0)
+            .is_empty()
+    );
+    assert!(
+        c.handle(ui(UiAction::PickWifi("Office".into())), 0)
+            .is_empty()
+    );
+    assert_eq!(c.state().text_entry, None);
+    assert!(
+        crate::view::build(c.state())
+            .settings
+            .wifi_message
+            .starts_with("Ziggy can't join Office")
+    );
+}
+
+fn newer_version(version: &str) -> Input {
+    Input::Update(UpdateNews::Available(version.into()))
+}
+
+#[test]
+fn a_newer_version_is_asked_about_once_and_stays_in_settings() {
+    let mut c = core();
+    assert_eq!(crate::view::build(c.state()).settings.update_version, "");
+    c.handle(newer_version("0.4.0"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question.as_deref(), Some("0.4.0"));
+
+    let fx = c.handle(ui(UiAction::UpdateLater), 0);
+    let saved = c.state().device.saved.clone();
+    assert_eq!(saved.update_skipped.as_deref(), Some("0.4.0"));
+    assert_eq!(fx, [Effect::SaveSettings(saved.clone())]);
+    c.handle(newer_version("0.4.0"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question, None);
+    assert_eq!(v.settings.update_version, "0.4.0");
+
+    // After a restart "Later" still holds, until there's a newer one again.
+    let (mut c, _) = Core::new(CoreConfig { saved, ..config() }, 0);
+    c.handle(newer_version("0.4.0"), 0);
+    assert_eq!(crate::view::build(c.state()).update_question, None);
+    c.handle(newer_version("0.4.1"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question.as_deref(), Some("0.4.1"));
+}
+
+#[test]
+fn an_update_installs_once_and_can_be_tried_again() {
+    let mut c = core();
+    assert!(c.handle(ui(UiAction::InstallUpdate), 0).is_empty());
+    c.handle(newer_version("0.4.0"), 0);
+    assert_eq!(
+        c.handle(ui(UiAction::InstallUpdate), 0),
+        [Effect::InstallUpdate]
+    );
+    assert!(c.handle(ui(UiAction::InstallUpdate), 0).is_empty());
+    let v = crate::view::build(c.state());
+    assert!(v.settings.updating && v.update_question.is_none());
+
+    c.handle(Input::Update(UpdateNews::Failed), 0);
+    let s = crate::view::build(c.state()).settings;
+    assert!(!s.updating);
+    assert!(s.update_message.contains("nothing has changed"));
+    assert_eq!(
+        c.handle(ui(UiAction::InstallUpdate), 0),
+        [Effect::InstallUpdate]
+    );
+}
+
+#[test]
+fn a_version_that_didnt_start_is_only_offered_in_settings() {
+    let mut c = core();
+    c.handle(Input::Update(UpdateNews::DidntStart("0.4.0".into())), 0);
+    c.handle(newer_version("0.4.0"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question, None);
+    assert!(v.settings.update_message.contains("didn't start"));
+    c.handle(newer_version("0.4.1"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question.as_deref(), Some("0.4.1"));
+    assert!(!v.settings.update_message.contains("didn't start"));
+}
+
+#[test]
+fn the_update_question_waits_for_typing_and_sleep() {
+    let mut c = core();
+    c.handle(ui(UiAction::RenameDevice), 0);
+    c.handle(newer_version("0.4.0"), 0);
+    assert_eq!(crate::view::build(c.state()).update_question, None);
+    c.handle(ui(UiAction::CancelText), 0);
+    assert!(crate::view::build(c.state()).update_question.is_some());
+    c.handle(ui(UiAction::SetSleepTimer(Some(30))), 0);
+    assert_eq!(crate::view::build(c.state()).update_question, None);
+}
+
+#[test]
+fn an_open_network_with_a_saved_ones_name_is_joined_as_open() {
+    let mut c = wifi_core();
+    c.handle(ui(UiAction::FindWifi), 0);
+    c.handle(
+        Input::WifiPicker(WifiUpdate::Found(vec![
+            wifi_network("Cabin", WifiSecurity::Wpa, true),
+            wifi_network("Cabin", WifiSecurity::Open, false),
+        ])),
+        0,
+    );
+    let rows = crate::view::build(c.state()).settings.wifi_networks;
+    assert_eq!(rows[0].status, "Saved · 60%");
+    assert_eq!(rows[1].status, "No password · 60%");
+    assert_eq!(
+        c.handle(ui(UiAction::PickWifi(rows[1].address.clone())), 0),
+        [wifi_join("Cabin", WifiSecurity::Open, None)]
+    );
+    let rows = crate::view::build(c.state()).settings.wifi_networks;
+    assert_eq!(rows[0].status, "Saved · 60%");
+    assert_eq!(rows[1].status, "Joining…");
+    c.handle(Input::WifiPicker(WifiUpdate::Joined("Cabin".into())), 0);
+    let rows = crate::view::build(c.state()).settings.wifi_networks;
+    assert_eq!(rows[0].status, "Saved · 60%");
+    assert_eq!(rows[1].status, "In use");
+}
+
+#[test]
+fn settings_changed_during_a_wifi_join_wait_for_it() {
+    for update in [
+        WifiUpdate::Joined("Cabin".into()),
+        WifiUpdate::JoinFailed("Cabin".into()),
+        WifiUpdate::WrongPassword("Cabin".into()),
+    ] {
+        let mut c = wifi_core();
+        c.handle(ui(UiAction::PickWifi("Cabin".into())), 0);
+        let fx = c.handle(ui(UiAction::SetMyMusic(true)), 0);
+        let saved = c.state().device.saved.clone();
+        assert_eq!(saved.my_music, Some(true));
+        assert_eq!(fx, [Effect::SaveSettings(saved.clone())]);
+        assert!(!c.state().device.restarting);
+        let fx = c.handle(Input::WifiPicker(update), 0);
+        assert_eq!(fx, [Effect::ApplySettings(saved)]);
+        assert!(c.state().device.restarting);
+        assert_eq!(c.state().text_entry, None);
+    }
 }

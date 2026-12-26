@@ -200,6 +200,39 @@ pub struct DeviceSettings {
     /// Sonos rooms found on the network by the last scan.
     pub sonos_rooms: Vec<crate::settings::SonosRoom>,
     pub sonos_scanning: bool,
+    pub wifi_picker: WifiPicker,
+    pub update: UpdateState,
+}
+
+/// A newer version of Ziggy, and how installing it is going.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UpdateState {
+    /// The newer version, once one is found.
+    pub available: Option<String>,
+    /// The question whether to install it is waiting for an answer.
+    pub asking: bool,
+    pub installing: bool,
+    /// A version that was tried here and didn't keep running.
+    pub didnt_start: Option<String>,
+    /// The last try stopped before anything changed.
+    pub failed: bool,
+}
+
+/// The Wi-Fi list in Settings.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiPicker {
+    /// Networks can be listed and joined here (the Pi, or `--fake` mode).
+    pub available: bool,
+    pub searching: bool,
+    pub networks: Vec<crate::app::WifiNetwork>,
+    /// The key of the network being joined.
+    pub joining: Option<String>,
+    /// It's being joined with its saved password.
+    pub with_saved: bool,
+    /// Settings changed meanwhile that need a restart, which waits for the join.
+    pub restart_after: bool,
+    /// How the last search or join went.
+    pub message: Option<String>,
 }
 
 /// Audiobooks from an Audiobookshelf server.
@@ -296,6 +329,13 @@ pub enum TextPurpose {
     /// Shown as dots.
     BooksPassword {
         username: String,
+    },
+    /// Shown as dots unless `shown`.
+    WifiPassword {
+        network: String,
+        shown: bool,
+        /// Why the password is being asked for again; empty the first time.
+        problem: String,
     },
 }
 

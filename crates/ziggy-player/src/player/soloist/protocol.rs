@@ -280,6 +280,7 @@ pub fn track(item: &Value) -> Option<Track> {
         artist_uri: creators
             .first()
             .and_then(|c| c["uri"].as_str().map(str::to_string)),
+        position: None,
     })
 }
 

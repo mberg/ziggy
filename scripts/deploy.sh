@@ -11,13 +11,16 @@ BIN=target/pi/release/ziggy-player
 
 scp "$BIN" "$HOST":/tmp/ziggy-player
 scp "$CONFIG" "$HOST":/tmp/ziggy-config.toml
-ssh "$HOST" 'sudo install -m 755 /tmp/ziggy-player /usr/local/bin/ziggy-player \
+# The new player is put in place in one step, so an interrupted copy leaves the old one.
+ssh "$HOST" 'sudo install -m 755 /tmp/ziggy-player /usr/local/bin/ziggy-player.new \
+    && sudo mv /usr/local/bin/ziggy-player.new /usr/local/bin/ziggy-player \
     && sudo install -m 644 /tmp/ziggy-config.toml /etc/ziggy/config.toml \
     && rm /tmp/ziggy-player /tmp/ziggy-config.toml'
 if [ -n "$SECRETS" ]; then
-    CRED="$SECRETS/librespot/credentials.json"
-    [ -f "$CRED" ] || { echo "Missing $CRED" >&2; exit 1; }
-    ssh "$HOST" 'sudo install -m 600 -o ziggy-player -g ziggy-player /dev/stdin /var/lib/ziggy/librespot/credentials.json' < "$CRED"
+    KEY="$SECRETS/soloist-api-key"
+    if [ -f "$KEY" ]; then
+        ssh "$HOST" 'sudo install -m 600 -o ziggy-player -g ziggy-player /dev/stdin /var/lib/ziggy/soloist-api-key' < "$KEY"
+    fi
     WEB="$SECRETS/web-auth.json"
     if [ -f "$WEB" ]; then
         ssh "$HOST" 'sudo install -m 600 -o ziggy-player -g ziggy-player /dev/stdin /var/lib/ziggy/web-auth.json' < "$WEB"

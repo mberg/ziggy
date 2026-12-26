@@ -4,7 +4,9 @@ pub mod input;
 pub mod state;
 #[cfg(test)]
 pub(crate) mod tests;
+mod updates;
 mod voice;
+mod wifi;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -76,6 +78,8 @@ pub struct CoreConfig {
     pub home: Vec<crate::home::types::Page>,
     /// The AirPlay receiver can run here.
     pub airplay: bool,
+    /// Wi-Fi networks can be listed and joined here.
+    pub wifi_picker: bool,
     /// False on a card-only player.
     pub spotify: bool,
     /// My music is on: from Settings, the config, or a card-only player.
@@ -95,6 +99,9 @@ impl CoreConfig {
         }
     }
 }
+
+/// Song and album lists kept in memory before old ones are let go.
+const KEEP_LISTS: usize = 30;
 
 /// Where a newly loaded context starts playing.
 #[derive(Debug, Clone, PartialEq)]
@@ -205,6 +212,10 @@ impl Core {
                 device_name: cfg.device_name.clone(),
                 speaker: cfg.speaker.clone(),
                 bluetooth: cfg.bluetooth,
+                wifi_picker: WifiPicker {
+                    available: cfg.wifi_picker,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             books: {
@@ -314,6 +325,8 @@ impl Core {
             Input::Voice(update) => self.on_voice(update, now_ms, &mut fx),
             Input::Temperature(c) => self.state.device.temperature_c = c,
             Input::Wifi(wifi) => self.on_wifi(wifi, now_ms, &mut fx),
+            Input::WifiPicker(update) => self.on_wifi_picker(update, &mut fx),
+            Input::Update(news) => self.on_update_news(news),
             Input::PairingNeeded(needed) => self.state.pairing_needed = needed,
             Input::AirPlay(update) => self.on_airplay(update, now_ms, &mut fx),
             Input::Music(MusicUpdate::Search { query, results }) => {
@@ -581,7 +594,9 @@ impl Core {
         {
             return;
         }
-        if let (Some(list), Some(track)) = (self.tracks_mut(&playlist_uri), track) {
+        if let (Some(list), Some(mut track)) = (self.tracks_mut(&playlist_uri), track) {
+            // It goes at the end; the reload after the edit counts any hidden entries there.
+            track.position = list.last().and_then(|t| t.position).map(|p| p + 1);
             list.push(track);
         }
         self.notify(Notice::AddedTo(playlist.name), now_ms);
@@ -592,7 +607,7 @@ impl Core {
             return;
         };
         let name = entry.text.trim().to_string();
-        if name.is_empty() {
+        if name.is_empty() || self.wifi_password_refused() {
             return;
         }
         let Some(entry) = self.state.text_entry.take() else {
@@ -660,6 +675,9 @@ impl Core {
                     password,
                 }));
             }
+            TextPurpose::WifiPassword { network, .. } => {
+                self.join_wifi(&network, Some(entry.text), fx);
+            }
             TextPurpose::DeviceName => {
                 let name: String = name.chars().take(MAX_DEVICE_NAME_CHARS).collect();
                 if name != self.state.device.device_name {
@@ -710,8 +728,23 @@ impl Core {
             return;
         }
         if let Some(list) = self.tracks_mut(&uri) {
+            let gone: Vec<u32> = list
+                .iter()
+                .filter(|t| t.uri == track.uri)
+                .filter_map(|t| t.position)
+                .collect();
             list.retain(|t| t.uri != track.uri);
+            for position in list.iter_mut().filter_map(|t| t.position.as_mut()) {
+                *position -= gone.iter().filter(|g| *g < position).count() as u32;
+            }
         }
+    }
+
+    /// Where Spotify counts the song shown at `index`; its count includes entries not shown.
+    fn spotify_position(&self, uri: &str, index: usize) -> u32 {
+        self.loaded_tracks(uri)
+            .and_then(|tracks| tracks.get(index)?.position)
+            .unwrap_or(index as u32)
     }
 
     fn move_track(&mut self, from: usize, to: usize, now_ms: u64, fx: &mut Vec<Effect>) {
@@ -722,16 +755,29 @@ impl Core {
         if from == to || from >= len || to >= len {
             return;
         }
+        let (start, end) = (
+            self.spotify_position(&uri, from),
+            self.spotify_position(&uri, to),
+        );
         let edit = PlaylistEdit::Move {
             playlist_uri: uri.clone(),
-            from,
-            to,
+            from: start as usize,
+            to: end as usize,
             snapshot_id: self.playlist(&uri).and_then(|p| p.snapshot_id),
         };
         if self.begin_edit(edit, &[&uri], &[], now_ms, fx).is_none() {
             return;
         }
         if let Some(list) = self.tracks_mut(&uri) {
+            // The songs in between make room, as they do on Spotify.
+            for position in list.iter_mut().filter_map(|t| t.position.as_mut()) {
+                *position = match *position {
+                    p if p == start => end,
+                    p if start < p && p <= end => p - 1,
+                    p if end <= p && p < start => p + 1,
+                    p => p,
+                };
+            }
             let track = list.remove(from);
             list.insert(to, track);
         }
@@ -812,9 +858,23 @@ impl Core {
     fn apply_settings(&mut self, change: impl FnOnce(&mut Settings), fx: &mut Vec<Effect>) {
         let mut settings = self.state.device.saved.clone();
         change(&mut settings);
-        self.state.device.saved = settings.clone();
-        self.state.device.restarting = true;
-        fx.push(Effect::ApplySettings(settings));
+        self.state.device.saved = settings;
+        self.restart_to_apply(fx);
+    }
+
+    /// Saves the settings and restarts the player on them. A Wi-Fi join is left to finish
+    /// first; the player restarts after it.
+    fn restart_to_apply(&mut self, fx: &mut Vec<Effect>) {
+        let device = &mut self.state.device;
+        let saved = device.saved.clone();
+        if device.wifi_picker.joining.is_some() {
+            device.wifi_picker.restart_after = true;
+            device.connecting = None;
+            fx.push(Effect::SaveSettings(saved));
+        } else {
+            device.restarting = true;
+            fx.push(Effect::ApplySettings(saved));
+        }
     }
 
     fn on_bluetooth(&mut self, update: BtUpdate, fx: &mut Vec<Effect>) {
@@ -905,11 +965,17 @@ impl Core {
     /// Whether liked, saved or followed can be answered without asking Spotify: from an
     /// earlier answer, or from the cached list it would appear in.
     fn knows_saved(&self, uri: &str) -> bool {
+        // A list as long as the most that is loaded may go on, so only finding it there counts.
+        // Entries that can't be used are left out after loading, so nearly as long counts too.
+        const SURELY_WHOLE: usize = crate::library::web_api::MAX_ITEMS - 50;
+        let listed = |len: usize, found: bool| found || len < SURELY_WHOLE;
         if self.state.liked.contains_key(uri) {
             return true;
         }
         if uri.starts_with("spotify:track:") {
-            return self.loaded_tracks(LIKED_URI).is_some();
+            return self
+                .loaded_tracks(LIKED_URI)
+                .is_some_and(|tracks| listed(tracks.len(), tracks.iter().any(|t| t.uri == uri)));
         }
         let section = if uri.starts_with("spotify:album:") {
             Section::Albums
@@ -921,7 +987,8 @@ impl Core {
         self.state
             .sections
             .get(&section)
-            .is_some_and(|slot| slot.data.is_some())
+            .and_then(|slot| slot.data.as_ref())
+            .is_some_and(|items| listed(items.len(), items.iter().any(|c| c.uri == uri)))
     }
 
     /// Whether a song is in Liked Songs, from what Spotify said or the loaded list.
@@ -1135,6 +1202,7 @@ impl Core {
             .chain(playing)
             .find(|t| t.uri == uri)
             .cloned()
+            .map(Track::outside_list)
     }
 
     fn on_ui(&mut self, action: UiAction, now_ms: u64, fx: &mut Vec<Effect>) {
@@ -1220,6 +1288,7 @@ impl Core {
                 if let Some(previous) = self.state.back_stack.pop() {
                     self.state.screen = previous;
                 }
+                self.reload_forgotten(fx);
             }
             UiAction::OpenNowPlaying => {
                 let pb = &self.state.playback;
@@ -1323,6 +1392,11 @@ impl Core {
                 }
             }
             UiAction::CancelText => self.state.text_entry = None,
+            UiAction::ToggleTextShown => self.toggle_wifi_password_shown(),
+            UiAction::InstallUpdate => self.install_update(fx),
+            UiAction::UpdateLater => self.update_later(fx),
+            UiAction::FindWifi => self.find_wifi(fx),
+            UiAction::PickWifi(name) => self.pick_wifi(name, fx),
             UiAction::OpenPicker(track_uri) => {
                 self.state.picker_album = self.find_track(&track_uri).and_then(|t| {
                     t.album_uri
@@ -1354,8 +1428,7 @@ impl Core {
                     fx.push(Effect::MusicShare(false));
                 }
                 // The music service starts with the player, so this restarts it.
-                self.state.device.restarting = true;
-                fx.push(Effect::ApplySettings(self.state.device.saved.clone()));
+                self.restart_to_apply(fx);
             }
             UiAction::SetMusicShare(on) => {
                 if !self.state.music_share.available || !self.state.my_music {
@@ -1518,14 +1591,7 @@ impl Core {
                     }));
                 }
                 self.navigate(Screen::Artist(uri.clone()));
-                self.state
-                    .artist_albums
-                    .entry(uri.clone())
-                    .or_default()
-                    .loading = true;
-                fx.push(Effect::Library(LibraryRequest::ArtistAlbums {
-                    artist_uri: uri,
-                }));
+                self.request_artist_albums(uri, fx);
             }
             UiAction::OpenAlbumArtist(album_uri) => {
                 let Some(album) = self.find_collection(&album_uri) else {
@@ -1603,7 +1669,8 @@ impl Core {
                 }
             }
             UiAction::Reconnect => {
-                if !self.state.device.reconnecting {
+                let device = &self.state.device;
+                if !device.reconnecting && device.wifi_picker.joining.is_none() {
                     self.state.device.reconnecting = true;
                     fx.push(Effect::Reconnect);
                 }
@@ -2109,7 +2176,65 @@ impl Core {
         out
     }
 
+    /// Lets go of songs and albums opened a while ago; they're on disk if opened again.
+    fn forget_old_lists(&mut self) {
+        let state = &mut self.state;
+        if state.tracks.len() + state.artist_albums.len() <= KEEP_LISTS {
+            return;
+        }
+        let mut keep: Vec<&str> = vec![LIKED_URI];
+        keep.extend(state.playback.context_uri.as_deref());
+        for screen in state.back_stack.iter().rev().take(KEEP_LISTS / 2) {
+            if let Screen::Detail(uri) | Screen::Artist(uri) = screen {
+                keep.push(uri);
+            }
+        }
+        if let Screen::Detail(uri) | Screen::Artist(uri) = &state.screen {
+            keep.push(uri);
+        }
+        // One still loading has someone waiting for it; "ziggy:new:" isn't saved anywhere yet.
+        state.tracks.retain(|uri, slot| {
+            slot.loading || uri.starts_with("ziggy:new:") || keep.contains(&uri.as_str())
+        });
+        // An open or playing album may have its name and cover only from its artist's list.
+        state.artist_albums.retain(|uri, slot| {
+            slot.loading
+                || keep.contains(&uri.as_str())
+                || slot
+                    .data
+                    .iter()
+                    .flat_map(|albums| albums.iter())
+                    .any(|album| keep.contains(&album.uri.as_str()))
+        });
+    }
+
+    /// Asks again for the page's songs or albums if they were let go.
+    fn reload_forgotten(&mut self, fx: &mut Vec<Effect>) {
+        match self.state.screen.clone() {
+            Screen::Detail(uri) if !self.state.tracks.contains_key(&uri) => {
+                self.request_tracks(&uri, fx);
+            }
+            Screen::Artist(uri) if !self.state.artist_albums.contains_key(&uri) => {
+                self.request_artist_albums(uri, fx);
+            }
+            _ => {}
+        }
+    }
+
+    fn request_artist_albums(&mut self, uri: String, fx: &mut Vec<Effect>) {
+        self.forget_old_lists();
+        self.state
+            .artist_albums
+            .entry(uri.clone())
+            .or_default()
+            .loading = true;
+        fx.push(Effect::Library(LibraryRequest::ArtistAlbums {
+            artist_uri: uri,
+        }));
+    }
+
     fn request_tracks(&mut self, uri: &str, fx: &mut Vec<Effect>) {
+        self.forget_old_lists();
         self.state
             .tracks
             .entry(uri.to_string())
@@ -2129,10 +2254,11 @@ impl Core {
         fx: &mut Vec<Effect>,
     ) {
         let key = (uri.clone(), start.clone(), shuffle);
-        if let Some((last_key, at)) = &self.last_load {
-            if *last_key == key && now_ms.saturating_sub(*at) < DOUBLE_TAP_MS {
-                return;
-            }
+        if let Some((last_key, at)) = &self.last_load
+            && *last_key == key
+            && now_ms.saturating_sub(*at) < DOUBLE_TAP_MS
+        {
+            return;
         }
         self.last_load = Some((key, now_ms));
         // Spotify gets the speaker back.
@@ -2143,14 +2269,15 @@ impl Core {
         let (start_index, start_uri, first) = match start {
             Start::Shuffled => (None, None, None),
             Start::Index(index) => (
-                Some(index),
+                Some(self.spotify_position(&uri, index as usize)),
                 None,
                 self.state
                     .tracks
                     .get(&uri)
                     .and_then(|slot| slot.data.as_ref())
                     .and_then(|tracks| tracks.get(index as usize))
-                    .cloned(),
+                    .cloned()
+                    .map(Track::outside_list),
             ),
             Start::Track(track) => (None, Some(track.uri.clone()), Some(track)),
         };

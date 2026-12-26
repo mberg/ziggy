@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { TileData, LoadState } from "../types.slint";
-import { Tile } from "../components/tile.slint";
+import { TileGrid } from "../components/tile_grid.slint";
 import { IconButton } from "../components/icon_button.slint";
 import { PillButton } from "../components/pill_button.slint";
 import { StateMessage } from "../components/state_message.slint";
@@ -20,12 +20,8 @@ export component ArtistScreen inherits Rectangle {
     callback toggle-follow();
     // "Artists" when drilled down from the Artists list.
     in property <string> back-label;
-    property <int> columns: 4;
     property <length> pad: 16px;
     property <length> top: 84px;
-    property <length> tile-w: (root.width - 2 * root.pad) / root.columns;
-    property <length> art: root.tile-w - 12px;
-    property <length> tile-h: root.art + 72px;
     background: Theme.backdrop;
     HorizontalLayout {
         x: root.pad;
@@ -74,21 +70,13 @@ export component ArtistScreen inherits Rectangle {
         items: root.albums;
         open(uri) => { root.open(uri); }
     }
-    if !root.list-view: Flickable {
+    if !root.list-view: TileGrid {
         x: 0;
         y: root.top;
         width: root.width;
         height: root.height - root.top;
-        content-height: Math.ceil(root.albums.length / root.columns) * root.tile-h + root.pad;
-        for album[i] in root.albums: Tile {
-            x: root.pad + Math.mod(i, root.columns) * root.tile-w;
-            y: Math.floor(i / root.columns) * root.tile-h;
-            width: root.tile-w;
-            height: root.tile-h;
-            art-size: root.art;
-            data: album;
-            clicked => { root.open(album.uri); }
-        }
+        tiles: root.albums;
+        open(uri) => { root.open(uri); }
     }
     if root.state != LoadState.ready: StateMessage {
         x: 0;

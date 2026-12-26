@@ -131,6 +131,20 @@ pub struct Track {
     /// The first credited artist, so the song can lead to the artist's page.
     #[serde(default)]
     pub artist_uri: Option<String>,
+    /// Where the song is in its playlist on Spotify, counting the entries that aren't shown
+    /// here: local files, podcasts and songs Spotify removed. None outside a playlist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+}
+
+impl Track {
+    /// The song on its own, for use outside the playlist it was found in.
+    pub fn outside_list(self) -> Track {
+        Track {
+            position: None,
+            ..self
+        }
+    }
 }
 
 /// A change to one of the user's playlists.
@@ -152,7 +166,8 @@ pub enum PlaylistEdit {
         track_uri: String,
         snapshot_id: Option<String>,
     },
-    /// Moves the song at `from` so it ends up at index `to`.
+    /// Moves the song at `from` so it ends up at index `to`, both counted as Spotify does
+    /// (see `Track::position`).
     Move {
         playlist_uri: String,
         from: usize,

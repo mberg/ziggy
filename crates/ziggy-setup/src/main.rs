@@ -58,6 +58,12 @@ enum Command {
         #[command(flatten)]
         source: Source,
     },
+    /// Update the player this runs on, with files already downloaded.
+    #[command(hide = true)]
+    UpdateHere {
+        #[arg(long)]
+        player_binary: PathBuf,
+    },
     /// Check a player is running.
     Status { host: String },
     /// Show a player's log as it happens.
@@ -128,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Config { host } => wizard::config(&host),
         Command::Update { host, source } => wizard::update(&host, source.player()),
+        Command::UpdateHere { player_binary } => wizard::update_here(player_binary),
         Command::Status { host } => wizard::status(&host),
         Command::Logs { host } => wizard::logs(&host),
         Command::Signin { host } => wizard::signin(&host).await,

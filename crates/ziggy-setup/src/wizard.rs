@@ -12,7 +12,7 @@ use dialoguer::{Confirm, Input, Password, Select};
 
 use crate::devconfig::{self, Gemini, Setting, Voice};
 use crate::install::{self, PlayerSource, Secrets};
-use crate::remote::{Remote, Ssh};
+use crate::remote::{Here, Remote, Ssh};
 use crate::{spotify, store};
 
 fn theme() -> ColorfulTheme {
@@ -851,7 +851,9 @@ pub fn update(host: &str, player: PlayerSource) -> anyhow::Result<()> {
     }
     let config = install::read_config(&ssh).ok().flatten();
     let spotify_on = config.as_ref().is_none_or(devconfig::spotify_on);
-    let music_share = config.as_ref().is_some_and(devconfig::music_share_on);
+    let music_share = config
+        .as_ref()
+        .is_some_and(|c| install::music_shared(&ssh, c));
     let migrate = install::needs_soloist_migration(&ssh, spotify_on);
     if migrate && spotify_on {
         say("This player still uses the old Spotify player. Switching it to Spotify Soloist…");
@@ -872,16 +874,33 @@ pub fn update(host: &str, player: PlayerSource) -> anyhow::Result<()> {
         install::provision(&ssh)?;
         ok("Switched to PipeWire");
     }
-    install::keep_logs(&ssh)?;
-    install::allow_player_commands(&ssh)?;
-    install::watch_wifi(&ssh)?;
-    install::install_airplay(&ssh)?;
-    install::install_music(&ssh, music_share)?;
-    install::install_service(&ssh)?;
+    install_update(&ssh, &player, music_share, before)?;
+    if migrate && spotify_on {
+        let name = install::device_name(&ssh).unwrap_or_else(|| name_from_host(&ssh.host));
+        // Soloist downloads and starts on the player's first run; give it a moment.
+        std::thread::sleep(Duration::from_secs(20));
+        pair(&ssh, &name)?;
+    }
+    Ok(())
+}
+
+/// Brings a player's system setup and the player itself up to date, then restarts it.
+fn install_update(
+    r: &dyn Remote,
+    player: &PlayerSource,
+    music_share: bool,
+    before: Option<String>,
+) -> anyhow::Result<()> {
+    install::keep_logs(r)?;
+    install::allow_player_commands(r)?;
+    install::watch_wifi(r)?;
+    install::install_airplay(r)?;
+    install::install_music(r, music_share)?;
+    install::install_service(r)?;
     say("Installing the player…");
-    install::install_player(&ssh, &player)?;
-    let after = install::installed_version(&ssh);
-    let (running, logs) = install::restart(&ssh)?;
+    install::install_player(r, player)?;
+    let after = install::installed_version(r);
+    let (running, logs) = install::restart(r)?;
     match (before, after) {
         (Some(b), Some(a)) if a != b => ok(&format!("Updated from {b} to {a}")),
         (_, Some(a)) => ok(&format!("{a} installed")),
@@ -891,13 +910,29 @@ pub fn update(host: &str, player: PlayerSource) -> anyhow::Result<()> {
         bail!("the player didn't start:\n{logs}");
     }
     ok("The player is running");
-    if migrate && spotify_on {
-        let name = install::device_name(&ssh).unwrap_or_else(|| name_from_host(&ssh.host));
-        // Soloist downloads and starts on the player's first run; give it a moment.
-        std::thread::sleep(Duration::from_secs(20));
-        pair(&ssh, &name)?;
-    }
     Ok(())
+}
+
+/// `ziggy update` on the player itself, run by `deploy/ziggy-update` for an update started on
+/// the screen. Nobody is there to answer questions, so a player that still needs to be moved
+/// off an older setup is left as it is.
+pub fn update_here(player: PathBuf) -> anyhow::Result<()> {
+    update_unattended(&Here, player)
+}
+
+fn update_unattended(r: &dyn Remote, player: PathBuf) -> anyhow::Result<()> {
+    let config = install::read_config(r)?.context("this isn't a Ziggy player")?;
+    if install::needs_rename_migration(r)
+        || install::needs_soloist_migration(r, devconfig::spotify_on(&config))
+    {
+        bail!("this player needs `ziggy update` from a computer this time");
+    }
+    install_update(
+        r,
+        &PlayerSource::Local(player),
+        install::music_shared(r, &config),
+        install::installed_version(r),
+    )
 }
 
 pub fn status(host: &str) -> anyhow::Result<()> {
@@ -1044,5 +1079,34 @@ mod tests {
         assert!(check_key_file(&good).is_ok());
         assert!(check_key_file(&bad).is_err());
         assert!(check_key_file(&dir.path().join("missing.json")).is_err());
+    }
+
+    #[test]
+    fn an_update_on_the_player_brings_the_system_setup_too() {
+        let r = crate::remote::fake::FakeRemote {
+            output: "STATE=active\n".into(),
+            ..Default::default()
+        };
+        let player = tempfile::NamedTempFile::new().unwrap();
+        assert!(
+            update_unattended(&r, player.path().into()).is_err(),
+            "only on a player"
+        );
+        r.upload(
+            b"device_name = \"Den\"\n",
+            devconfig::CONFIG_PATH,
+            "644",
+            None,
+        )
+        .unwrap();
+        update_unattended(&r, player.path().into()).unwrap();
+        for path in [
+            "/usr/local/bin/ziggy-player",
+            "/usr/local/lib/ziggy/update",
+            "/usr/local/lib/ziggy/wifi",
+            "/etc/systemd/system/ziggy-player.service",
+        ] {
+            assert!(r.file(path).is_some(), "{path}");
+        }
     }
 }

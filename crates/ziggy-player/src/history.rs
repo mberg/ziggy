@@ -198,6 +198,7 @@ mod tests {
                 duration_ms: 180_000,
                 album_uri: Some("spotify:album:a1".into()),
                 artist_uri: None,
+                position: None,
             },
             context_uri: Some("spotify:album:a1".into()),
             context_name: "Album".into(),

@@ -78,6 +78,7 @@ pub struct RefreshTokens {
     path: PathBuf,
     auth: Mutex<WebAuth>,
     cached: Mutex<Option<Cached>>,
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 impl RefreshTokens {
@@ -87,6 +88,7 @@ impl RefreshTokens {
             path: path.to_path_buf(),
             auth: Mutex::new(auth),
             cached: Mutex::new(None),
+            refreshing: Default::default(),
         })
     }
 
@@ -99,6 +101,7 @@ impl RefreshTokens {
                 refresh_token: String::new(),
             }),
             cached: Mutex::new(None),
+            refreshing: Default::default(),
         }
     }
 
@@ -113,6 +116,11 @@ impl RefreshTokens {
 
 impl TokenSource for RefreshTokens {
     async fn token(&self) -> Result<String, FetchError> {
+        if let Some(token) = self.cached_token() {
+            return Ok(token);
+        }
+        // One at a time: Spotify may accept each refresh token only once.
+        let _refreshing = self.refreshing.lock().await;
         if let Some(token) = self.cached_token() {
             return Ok(token);
         }
@@ -131,7 +139,7 @@ impl TokenSource for RefreshTokens {
                 auth.refresh_token = rotated;
                 if let Err(e) = serde_json::to_vec_pretty(&*auth)
                     .map_err(anyhow::Error::from)
-                    .and_then(|json| std::fs::write(&self.path, json).map_err(Into::into))
+                    .and_then(|json| crate::files::replace(&self.path, &json).map_err(Into::into))
                 {
                     tracing::warn!("could not save rotated refresh token: {e}");
                 }
