@@ -78,12 +78,19 @@ pub fn install_player(r: &dyn Remote, source: &PlayerSource) -> anyhow::Result<(
     Ok(())
 }
 
-/// Downloads the wake-word model onto the Pi unless it's already there.
+/// Downloads the wake-word model onto the Pi unless it's already there. It's put in place once
+/// it's whole, so an interrupted download is tried again.
 pub fn install_wake_model(r: &dyn Remote) -> anyhow::Result<()> {
     let dir = devconfig::wake_model_dir();
     r.run(&format!(
         "if [ ! -d '{dir}' ]; then\n\
-         curl -fsSL '{WAKE_MODEL_URL}/{WAKE_MODEL}.tar.bz2' | sudo tar xj -C '{state}/models'\n\
+         set -e\n\
+         new='{state}/models/.download'\n\
+         sudo rm -rf \"$new\"\n\
+         sudo mkdir -p \"$new\"\n\
+         curl -fsSL '{WAKE_MODEL_URL}/{WAKE_MODEL}.tar.bz2' | sudo tar xj -C \"$new\"\n\
+         sudo mv \"$new/{WAKE_MODEL}\" '{dir}'\n\
+         sudo rm -rf \"$new\"\n\
          sudo chown -R ziggy-player:ziggy-player '{state}/models'\n\
          fi",
         state = devconfig::STATE_DIR
@@ -394,7 +401,9 @@ pub fn health(r: &dyn Remote) -> anyhow::Result<Health> {
          echo '--- problems'\n\
          sudo journalctl -u ziggy-player --no-pager -o short-iso 2>/dev/null \\\n\
            | grep -E 'Main process exited|Failed with result|panicked|Error:|FemtoVG:|ERROR ziggy_player|WARN ziggy_player' \\\n\
-           | tail -12 | cut -c1-220 || true",
+           | tail -12 | cut -c1-220 || true\n\
+         sudo journalctl -k --no-pager -o short-iso 2>/dev/null \\\n\
+           | grep -E 'Out of memory|oom-kill' | tail -3 | cut -c1-220 || true",
     )?;
     Ok(Health::parse(&out))
 }
@@ -711,6 +720,28 @@ mod tests {
         assert!(WIFI_CONF.contains("[logging]\nlevel = WARN\n"));
         assert!(r.all_scripts().contains("enable ziggy-wifi-watch.service"));
         assert!(r.all_scripts().contains("logging level WARN"));
+    }
+
+    #[test]
+    fn the_wake_word_model_is_put_in_place_once_whole() {
+        let r = FakeRemote::default();
+        install_wake_model(&r).unwrap();
+        let script = r.all_scripts();
+        let unpack = script
+            .find("tar xj -C \"$new\"")
+            .expect("unpacks beside it");
+        let place = script
+            .find(&format!("\" '{}'", devconfig::wake_model_dir()))
+            .expect("then moves it into place");
+        assert!(unpack < place);
+        assert!(script.contains("set -e"), "a failed download stops there");
+    }
+
+    #[test]
+    fn health_looks_for_the_kernel_stopping_programs_for_memory() {
+        let r = FakeRemote::default();
+        health(&r).unwrap();
+        assert!(r.all_scripts().contains("Out of memory|oom-kill"));
     }
 
     #[test]

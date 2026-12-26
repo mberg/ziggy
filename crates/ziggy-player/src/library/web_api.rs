@@ -18,7 +18,7 @@ use crate::model::{
 pub const API_BASE: &str = "https://api.spotify.com/v1";
 /// Keep in sync with `crates/ziggy-setup/src/main.rs`.
 pub const SCOPES: &str = "playlist-read-private,playlist-read-collaborative,user-library-read,user-read-recently-played,playlist-modify-private,playlist-modify-public,user-library-modify,user-follow-read,user-follow-modify,user-read-playback-state,user-modify-playback-state";
-const MAX_ITEMS: usize = 500;
+pub(crate) const MAX_ITEMS: usize = 500;
 const RECENT_LIMIT: usize = 20;
 /// Spotify answers "Invalid limit" above 10 per type (checked 2026-10-03).
 const SEARCH_LIMIT: usize = 10;
@@ -432,6 +432,7 @@ fn to_track(t: TrackObj, album_fallback: Option<(&str, &str, Option<&str>)>) -> 
         duration_ms: t.duration_ms,
         album_uri,
         artist_uri: t.artists.first().and_then(|a| a.uri.clone()),
+        position: None,
     })
 }
 
@@ -455,12 +456,12 @@ fn recent_collections(items: Vec<RecentItem>, known_playlists: &[Collection]) ->
                 })
             }),
         };
-        if let Some(c) = collection {
-            if seen.insert(c.uri.clone()) {
-                out.push(c);
-                if out.len() >= RECENT_LIMIT {
-                    break;
-                }
+        if let Some(c) = collection
+            && seen.insert(c.uri.clone())
+        {
+            out.push(c);
+            if out.len() >= RECENT_LIMIT {
+                break;
             }
         }
     }
@@ -534,7 +535,7 @@ impl Blocks {
             .collect();
         if let Err(e) = serde_json::to_vec(&saved)
             .map_err(std::io::Error::other)
-            .and_then(|json| std::fs::write(file, json))
+            .and_then(|json| crate::files::replace(file, &json))
         {
             tracing::warn!("saving rate-limit blocks failed: {e}");
         }
@@ -706,11 +707,20 @@ impl<H: Http, T: TokenSource> WebApi<H, T> {
     }
 
     async fn pages<I: DeserializeOwned>(&self, first: &str) -> Result<Vec<I>, FetchError> {
+        let entries = self.pages_with_gaps(first).await?;
+        Ok(entries.into_iter().flatten().collect())
+    }
+
+    /// Every entry in its place, None where Spotify lists one it no longer has.
+    async fn pages_with_gaps<I: DeserializeOwned>(
+        &self,
+        first: &str,
+    ) -> Result<Vec<Option<I>>, FetchError> {
         let mut out = Vec::new();
         let mut next = Some(first.to_string());
         while let Some(url) = next.take() {
             let page: Page<I> = decode(self.get(&url).await?)?;
-            out.extend(page.items.into_iter().flatten());
+            out.extend(page.items);
             if out.len() < MAX_ITEMS {
                 next = page.next;
             }
@@ -788,19 +798,26 @@ impl<H: Http, T: TokenSource> WebApi<H, T> {
 
     async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>, FetchError> {
         let items = match self
-            .pages::<PlaylistItem>(&format!("/playlists/{id}/items?limit=100"))
+            .pages_with_gaps::<PlaylistItem>(&format!("/playlists/{id}/items?limit=100"))
             .await
         {
             Err(FetchError::NotFound) => {
-                self.pages::<PlaylistItem>(&format!("/playlists/{id}/tracks?limit=100"))
+                self.pages_with_gaps::<PlaylistItem>(&format!("/playlists/{id}/tracks?limit=100"))
                     .await?
             }
             other => other?,
         };
         Ok(items
             .into_iter()
-            .filter_map(|i| i.item.or(i.track))
-            .filter_map(|t| to_track(t, None))
+            .enumerate()
+            .filter_map(|(position, entry)| {
+                let entry = entry?;
+                let track = to_track(entry.item.or(entry.track)?, None)?;
+                Some(Track {
+                    position: Some(position as u32),
+                    ..track
+                })
+            })
             .collect())
     }
 
@@ -1225,6 +1242,7 @@ mod tests {
             "/playlists/p1/items?limit=100",
             Ok(json!({
                 "items": [
+                    null,
                     {"track": null},
                     {"track": {"uri": "spotify:local:x", "name": "Local", "is_local": true, "duration_ms": 1, "artists": []}},
                     {"item": {"uri": "spotify:episode:e", "name": "Podcast", "duration_ms": 1}},
@@ -1240,6 +1258,7 @@ mod tests {
         assert_eq!(tracks[0].artists, "A, B");
         assert_eq!(tracks[0].album, "Al");
         assert_eq!(tracks[0].image_url.as_deref(), Some("cover"));
+        assert_eq!(tracks[0].position, Some(4), "counting what's left out");
     }
 
     #[tokio::test]

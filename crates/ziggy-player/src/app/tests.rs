@@ -51,6 +51,7 @@ pub(crate) fn track(n: u32) -> Track {
         duration_ms: 180_000,
         album_uri: Some("spotify:album:a1".into()),
         artist_uri: Some("spotify:artist:r1".into()),
+        position: None,
     }
 }
 
@@ -1028,6 +1029,127 @@ fn move_reorders_and_sends_the_snapshot() {
         c.handle(ui(UiAction::MoveTrack { from: 0, to: 9 }), 0)
             .is_empty()
     );
+}
+
+/// Songs at 1, 2, 4 and 5 on Spotify; 0 and 3 are a podcast and a local file.
+fn with_hidden_entries(c: &mut Core) {
+    let tracks = [1, 2, 4, 5]
+        .map(|p| Track {
+            position: Some(p),
+            ..track(p)
+        })
+        .to_vec();
+    let collection_uri = "spotify:playlist:p1".into();
+    c.handle(
+        Input::Library(LibraryUpdate::Tracks {
+            collection_uri,
+            tracks,
+        }),
+        0,
+    );
+    c.handle(
+        ui(UiAction::OpenCollection("spotify:playlist:p1".into())),
+        0,
+    );
+    c.handle(ui(UiAction::EditPlaylist("spotify:playlist:p1".into())), 0);
+}
+
+fn positions(c: &Core) -> Vec<(String, u32)> {
+    c.state().tracks["spotify:playlist:p1"]
+        .data
+        .iter()
+        .flat_map(|t| t.iter())
+        .map(|t| (t.name.clone(), t.position.unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_song_after_hidden_entries_plays_from_its_place_on_spotify() {
+    let mut c = editor();
+    with_hidden_entries(&mut c);
+    let fx = c.handle(
+        ui(UiAction::PlayTrack {
+            collection_uri: "spotify:playlist:p1".into(),
+            index: 2,
+        }),
+        0,
+    );
+    assert!(fx.contains(&Effect::Player(PlayerCommand::Load {
+        context_uri: "spotify:playlist:p1".into(),
+        start_index: Some(4),
+        start_uri: None,
+        shuffle: false,
+    })));
+    let playing = c.state().playback.track.clone().unwrap();
+    assert_eq!((playing.name.as_str(), playing.position), ("Song 4", None));
+}
+
+#[test]
+fn moves_and_removals_count_hidden_entries_too() {
+    let mut c = editor();
+    with_hidden_entries(&mut c);
+    let fx = c.handle(ui(UiAction::MoveTrack { from: 0, to: 2 }), 0);
+    let PlaylistEdit::Move { from, to, .. } = edit_of(&fx).1 else {
+        panic!("not a move");
+    };
+    assert_eq!((from, to), (1, 4));
+    // Spotify's list is now: podcast, 2, local file, 4, 1, 5.
+    let named = |list: &[(u32, u32)]| -> Vec<(String, u32)> {
+        list.iter()
+            .map(|(n, p)| (format!("Song {n}"), *p))
+            .collect()
+    };
+    assert_eq!(positions(&c), named(&[(2, 1), (4, 3), (1, 4), (5, 5)]));
+    c.handle(ui(UiAction::MoveTrack { from: 3, to: 1 }), 0);
+    // Now: podcast, 2, local file, 5, 4, 1.
+    assert_eq!(positions(&c), named(&[(2, 1), (5, 3), (4, 4), (1, 5)]));
+    c.handle(ui(UiAction::RemoveTrack(1)), 0);
+    assert_eq!(positions(&c), named(&[(2, 1), (4, 3), (1, 4)]));
+}
+
+#[test]
+fn a_song_missing_from_a_cut_short_liked_list_is_asked_about() {
+    let asks = |loaded: u32, playing: u32| {
+        let mut c = core();
+        with_tracks(&mut c, LIKED_URI, loaded);
+        let fx = c.handle(Input::Player(PlayerUpdate::TrackChanged(track(playing))), 0);
+        fx.iter()
+            .any(|e| matches!(e, Effect::Library(LibraryRequest::IsLiked { .. })))
+    };
+    assert!(!asks(3, 9), "the whole list is loaded, so it isn't liked");
+    assert!(asks(500, 900), "there may be more than was loaded");
+    assert!(!asks(500, 9), "it's in what was loaded");
+}
+
+#[test]
+fn lists_opened_long_ago_are_let_go_and_load_again_on_the_way_back() {
+    let mut c = core();
+    with_tracks(&mut c, LIKED_URI, 3);
+    for i in 0..200 {
+        let uri = format!("spotify:album:x{i}");
+        c.handle(ui(UiAction::OpenCollection(uri.clone())), 0);
+        with_tracks(&mut c, &uri, 3);
+    }
+    let tracks = &c.state().tracks;
+    assert!(tracks.len() <= 32, "{} lists kept", tracks.len());
+    assert!(tracks.contains_key(LIKED_URI));
+    assert!(tracks.contains_key("spotify:album:x199"));
+    assert!(tracks.contains_key("spotify:album:x198"), "one step back");
+    let mut asked = 0;
+    for _ in 0..199 {
+        let fx = c.handle(ui(UiAction::Back), 0);
+        let Screen::Detail(uri) = c.state().screen.clone() else {
+            continue;
+        };
+        if fx.iter().any(|e| {
+            matches!(e, Effect::Library(LibraryRequest::Tracks { collection_uri }) if *collection_uri == uri)
+        }) {
+            asked += 1;
+        } else {
+            assert!(c.state().tracks[&uri].data.is_some(), "{uri} stays empty");
+        }
+    }
+    assert!(asked > 100, "{asked}");
 }
 
 #[test]
@@ -2534,6 +2656,7 @@ fn local_track(n: u32) -> Track {
         duration_ms: 120_000,
         album_uri: Some("local:album:a".into()),
         artist_uri: Some("local:artist:b".into()),
+        position: None,
     }
 }
 

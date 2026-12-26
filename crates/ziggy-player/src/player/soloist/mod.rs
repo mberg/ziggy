@@ -957,6 +957,7 @@ mod tests {
                 duration_ms: 1,
                 album_uri: None,
                 artist_uri: None,
+                position: None,
             })
         };
         let mut s = Session::default();

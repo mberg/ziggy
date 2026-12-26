@@ -81,7 +81,10 @@ impl Settings {
 
     pub fn save(&self, state_dir: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(state_dir)?;
-        std::fs::write(state_dir.join(FILE_NAME), serde_json::to_vec_pretty(self)?)?;
+        crate::files::replace(
+            &state_dir.join(FILE_NAME),
+            &serde_json::to_vec_pretty(self)?,
+        )?;
         Ok(())
     }
 

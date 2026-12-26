@@ -6,6 +6,7 @@ pub mod audiobooks;
 pub mod bluetooth;
 pub mod config;
 pub mod covers;
+mod files;
 pub mod history;
 pub mod home;
 pub mod images;
