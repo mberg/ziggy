@@ -106,6 +106,14 @@ fn ui_clicks() {
                 delta_x: 0.0,
                 delta_y: -2000.0,
             });
+        // The switch is a little above the very bottom.
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(400.0, 300.0),
+                delta_x: 0.0,
+                delta_y: 80.0,
+            });
         slint::platform::update_timers_and_animations();
         visible_by_label(&window, "On")
             .single_click(PointerEventButton::Left)
@@ -119,6 +127,18 @@ fn ui_clicks() {
                 position: LogicalPosition::new(400.0, 300.0),
                 delta_x: 0.0,
                 delta_y: -2000.0,
+            });
+        slint::platform::update_timers_and_animations();
+        // The app's version shows at the very bottom, taken from the build.
+        let (image_tx, _image_rx) = tokio::sync::mpsc::unbounded_channel();
+        ziggy_player::ui_bridge::install(&window, image_tx);
+        visible_by_label(&window, concat!("Ziggy ", env!("CARGO_PKG_VERSION")));
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(400.0, 300.0),
+                delta_x: 0.0,
+                delta_y: 80.0,
             });
         slint::platform::update_timers_and_animations();
         visible_by_label(&window, "Sign in")

@@ -102,6 +102,7 @@ fn with_bridge<R>(f: impl FnOnce(&mut Bridge) -> R) -> Option<R> {
 
 /// Call once on the UI thread before `window.run()`.
 pub fn install(window: &AppWindow, image_requests: UnboundedSender<String>) {
+    window.set_app_version(env!("CARGO_PKG_VERSION").into());
     let tiles = Rc::new(VecModel::<TileData>::default());
     let tracks = Rc::new(VecModel::<TrackData>::default());
     window.set_tiles(ModelRc::from(tiles.clone()));

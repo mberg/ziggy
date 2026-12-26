@@ -127,6 +127,7 @@ export component SettingsScreen inherits Rectangle {
     in property <string> account-name;
     in property <string> account-id;
     in property <string> device-name;
+    in property <string> app-version;
     in property <string> output;
     in property <bool> on-speaker;
     // A Sonos room plays instead of this device.
@@ -548,6 +549,11 @@ export component SettingsScreen inherits Rectangle {
                     font-size: Theme.font-small;
                     wrap: word-wrap;
                 }
+            }
+            Text {
+                text: "Ziggy " + root.app-version;
+                color: Theme.text-dim;
+                font-size: Theme.font-small;
             }
         }
     }

@@ -69,6 +69,7 @@ export component AppWindow inherits Window {
     in property <string> account-name;
     in property <string> account-id;
     in property <string> device-name;
+    in property <string> app-version;
     in property <string> output-name;
     in property <bool> on-speaker;
     in property <bool> on-sonos;
@@ -385,6 +386,7 @@ export component AppWindow inherits Window {
         account-name: root.account-name;
         account-id: root.account-id;
         device-name: root.device-name;
+        app-version: root.app-version;
         output: root.output-name;
         on-speaker: root.on-speaker;
         on-sonos: root.on-sonos;

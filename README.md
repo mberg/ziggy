@@ -86,6 +86,7 @@ When setup finishes, the player is on the screen.
 - **Settings → Colours** and **Sleep timer** take effect at once.
 - The top of **Settings** shows the Wi-Fi network, its signal and the Pi's temperature.
 - **Settings → Connection → Reconnect** rejoins the Wi-Fi and Spotify, for when music or the library stops loading.
+- **Settings**, at the bottom, shows which version of Ziggy the player runs.
 - **Settings → Power → Turn off** shuts the Pi down safely before you unplug it.
 
 ## Looking after a player
