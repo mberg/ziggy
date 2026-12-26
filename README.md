@@ -99,11 +99,22 @@ Run these from your computer:
 | `ziggy status ziggy-kitchen.local` | Check the player is running, and which version it is. |
 | `ziggy logs ziggy-kitchen.local` | Watch what the player is doing, for when something's wrong. |
 | `ziggy music add ~/Music/Abba ziggy-kitchen.local` | Copy music folders or files onto the player. `ziggy music list`, `remove` and `space` show what's there, delete a folder and show the room left. See [My music](#my-music). |
+| `ziggy allow ziggy-kitchen.local` | Let another computer look after the player too. See [Use more than one computer](#use-more-than-one-computer). |
 | `ziggy signin ziggy-kitchen.local` | Sign a different Spotify account in on that player: the library in a browser, then playback by picking the player in the Spotify app. |
 
 `ziggy setup` can be run again on the same Pi at any time. It keeps the Spotify sign-in unless you choose to sign in again.
 
 Choices made on the touchscreen take priority over the config. For example, a name changed in Settings stays until you change it there again.
+
+### Use more than one computer
+
+A player only answers computers whose SSH key it knows. At first that's the key you gave Raspberry Pi Imager. To let another computer run the commands above:
+
+1. On the new computer, install `ziggy`, then print the computer's public key with `cat ~/.ssh/id_ed25519.pub`. If there's no such file, make a key first with `ssh-keygen -t ed25519`.
+2. On a computer that already has access, run `ziggy allow ziggy-kitchen.local` and paste the key.
+3. On the new computer, run the `ssh` command it prints, once, and answer yes to trust the player.
+
+Do this for each player. The new computer gets a full login to the player, so only allow computers you trust.
 
 ## How it starts
 

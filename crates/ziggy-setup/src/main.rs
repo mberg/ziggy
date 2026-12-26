@@ -1,5 +1,6 @@
 //! `ziggy`: sets up and looks after Ziggy players from this computer.
 
+mod access;
 mod devconfig;
 mod install;
 mod music;
@@ -62,6 +63,16 @@ enum Command {
     Status { host: String },
     /// Show a player's log as it happens.
     Logs { host: String },
+    /// Let another computer update and look after a player.
+    ///
+    /// Adds that computer's public SSH key to the player. Run it on a computer that already has
+    /// access. The other computer gets the same full login to the player as this one.
+    Allow {
+        /// The player's address, e.g. ziggy-kitchen.local.
+        host: String,
+        /// The other computer's public key, or a .pub file holding it; asked for when left out.
+        key: Vec<String>,
+    },
     /// Sign a Spotify account in on a player again: the library, then pairing from a phone.
     Signin { host: String },
     /// Copy music files onto a player's SD card, and look after them there.
@@ -130,6 +141,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Update { host, source } => wizard::update(&host, source.player()),
         Command::Status { host } => wizard::status(&host),
         Command::Logs { host } => wizard::logs(&host),
+        Command::Allow { host, key } => access::allow(&host, &key),
         Command::Signin { host } => wizard::signin(&host).await,
         Command::Music(command) => match command {
             Music::Add { paths, host } => music::add(&paths, &host),
