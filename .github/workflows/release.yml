@@ -1,5 +1,5 @@
 # Builds the Pi player and the `ziggy` setup tool, and publishes them as a GitHub release.
-# Run it by pushing a version tag: git tag v0.2.0 && git push origin v0.2.0
+# Run it by pushing a version tag; docs/releasing.md has the steps.
 name: Release
 
 on:
@@ -18,7 +18,15 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  version:
+    name: The tag matches Cargo.toml
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check-version.sh "$TAG"
+
   player:
+    needs: version
     name: Pi player (linux arm64)
     runs-on: ubuntu-24.04-arm
     steps:
@@ -39,6 +47,7 @@ jobs:
           path: dist/*
 
   setup-tool:
+    needs: version
     name: ziggy (${{ matrix.name }})
     strategy:
       matrix:
