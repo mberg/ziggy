@@ -586,7 +586,7 @@ pub struct SettingsView {
     pub wifi_searching: bool,
     /// A network is being joined, so another can't be picked.
     pub wifi_joining: bool,
-    /// Networks found by the last search; `address` is the name.
+    /// Networks found by the last search; `address` is the key.
     pub wifi_networks: Vec<SpeakerRowView>,
     /// A line under the networks: how the last search or join went.
     pub wifi_message: String,
@@ -950,6 +950,8 @@ fn settings(state: &AppState) -> SettingsView {
         "Reconnecting to the Wi-Fi and Spotify…".to_string()
     } else if d.restarting {
         "Saved. Restarting the player…".to_string()
+    } else if d.wifi_picker.restart_after {
+        "Saved. The player restarts once it's done with the Wi-Fi.".to_string()
     } else if let Some(name) = &d.failed {
         format!("Couldn't connect to {name}. Check it's on and ready to pair.")
     } else if d.scanning || d.sonos_scanning {
@@ -1037,7 +1039,7 @@ fn settings(state: &AppState) -> SettingsView {
             .networks
             .iter()
             .map(|n| SpeakerRowView {
-                address: n.name.clone(),
+                address: n.key(),
                 name: n.name.clone(),
                 status: wifi_status(n, d.wifi_picker.joining.as_deref()),
             })
@@ -1072,7 +1074,7 @@ fn settings(state: &AppState) -> SettingsView {
 /// The right-hand side of a network's row: "In use", or what joining takes and its signal.
 fn wifi_status(network: &crate::app::WifiNetwork, joining: Option<&str>) -> String {
     use crate::app::WifiSecurity;
-    if joining == Some(network.name.as_str()) {
+    if joining == Some(network.key().as_str()) {
         return "Joining…".into();
     }
     if network.in_use {

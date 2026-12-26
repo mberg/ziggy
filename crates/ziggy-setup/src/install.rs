@@ -16,6 +16,7 @@ const WIFI_WATCH: &str = include_str!("../../../deploy/ziggy-wifi-watch");
 const WIFI_HELPER: &str = include_str!("../../../deploy/ziggy-wifi");
 /// Installs the newest release when asked to on the screen; see the script itself.
 const UPDATER: &str = include_str!("../../../deploy/ziggy-update");
+const UPDATER_UNDO_SERVICE: &str = include_str!("../../../deploy/ziggy-update-undo.service");
 const UPDATER_SERVICE: &str = include_str!("../../../deploy/ziggy-update.service");
 const WIFI_WATCH_SERVICE: &str = include_str!("../../../deploy/ziggy-wifi-watch.service");
 const SMB_CONF: &str = include_str!("../../../deploy/smb.conf");
@@ -88,16 +89,18 @@ pub fn install_player(r: &dyn Remote, source: &PlayerSource) -> anyhow::Result<(
 pub fn install_wake_model(r: &dyn Remote) -> anyhow::Result<()> {
     let dir = devconfig::wake_model_dir();
     r.run(&format!(
-        "if [ ! -d '{dir}' ]; then\n\
+        "if ! sudo test -d '{dir}'; then\n\
          set -e\n\
          new='{state}/models/.download'\n\
          sudo rm -rf \"$new\"\n\
          sudo mkdir -p \"$new\"\n\
          curl -fsSL '{WAKE_MODEL_URL}/{WAKE_MODEL}.tar.bz2' | sudo tar xj -C \"$new\"\n\
-         sudo mv \"$new/{WAKE_MODEL}\" '{dir}'\n\
+         sudo mv -T \"$new/{WAKE_MODEL}\" '{dir}'\n\
          sudo rm -rf \"$new\"\n\
          sudo chown -R ziggy-player:ziggy-player '{state}/models'\n\
-         fi",
+         fi\n\
+         # An older `ziggy` could leave a second copy inside the first.\n\
+         sudo rm -rf '{dir}/{WAKE_MODEL}'",
         state = devconfig::STATE_DIR
     ))
     .context("downloading the wake-word model")?;
@@ -360,7 +363,13 @@ pub fn allow_player_commands(r: &dyn Remote) -> anyhow::Result<()> {
         "644",
         None,
     )?;
-    r.run("sudo systemctl daemon-reload")?;
+    r.upload(
+        UPDATER_UNDO_SERVICE.as_bytes(),
+        "/etc/systemd/system/ziggy-update-undo.service",
+        "644",
+        None,
+    )?;
+    r.run("sudo systemctl daemon-reload\nsudo systemctl enable ziggy-update-undo.service")?;
     r.upload(PLAYER_SUDOERS.as_bytes(), "/tmp/ziggy-power", "440", None)?;
     r.run(
         "sudo visudo -cf /tmp/ziggy-power >/dev/null \
@@ -495,6 +504,20 @@ impl Health {
             .and_then(|n| n.parse().ok())
             .unwrap_or(0)
     }
+}
+
+/// Whether the music folder is shared: what was chosen on the touchscreen wins over the config.
+pub fn music_shared(r: &dyn Remote, config: &toml::Table) -> bool {
+    let on_screen: serde_json::Value = r
+        .read(&format!("{}/settings.json", devconfig::STATE_DIR))
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    on_screen["my_music"].as_bool() != Some(false)
+        && on_screen["music_share"]
+            .as_bool()
+            .unwrap_or_else(|| devconfig::music_share_on(config))
 }
 
 /// The name Spotify shows for the player: one set on the touchscreen wins over the config.
@@ -781,6 +804,50 @@ mod tests {
             .expect("then moves it into place");
         assert!(unpack < place);
         assert!(script.contains("set -e"), "a failed download stops there");
+        // Only root can look in the player's folder.
+        assert!(script.contains("if ! sudo test -d"), "{script}");
+        assert!(script.contains("mv -T"), "never into an existing folder");
+    }
+
+    #[test]
+    fn sharing_turned_on_or_off_on_the_screen_wins() {
+        let config = devconfig::parse("music_share = true\n").unwrap();
+        for (settings, shared) in [
+            ("{}", true),
+            (r#"{"music_share": false}"#, false),
+            (r#"{"music_share": null}"#, true),
+            (r#"{"music_share": true, "my_music": false}"#, false),
+        ] {
+            let r = FakeRemote::default();
+            assert!(music_shared(&r, &config));
+            r.upload(
+                settings.as_bytes(),
+                "/var/lib/ziggy/settings.json",
+                "600",
+                None,
+            )
+            .unwrap();
+            assert_eq!(music_shared(&r, &config), shared, "{settings}");
+        }
+    }
+
+    #[test]
+    fn everything_an_update_replaces_is_copied_first() {
+        let r = FakeRemote::default();
+        keep_logs(&r).unwrap();
+        allow_player_commands(&r).unwrap();
+        watch_wifi(&r).unwrap();
+        install_music(&r, false).unwrap();
+        install_service(&r).unwrap();
+        for path in r.files.borrow().keys().filter(|p| !p.starts_with("/tmp/")) {
+            assert!(UPDATER.contains(&format!("\n{path}")), "{path}");
+        }
+        for path in [
+            "/etc/sudoers.d/020_ziggy-player-power",
+            "/etc/systemd/journald.conf.d/ziggy.conf",
+        ] {
+            assert!(UPDATER.contains(&format!("\n{path}")), "{path}");
+        }
     }
 
     #[test]

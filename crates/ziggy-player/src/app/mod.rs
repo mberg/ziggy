@@ -858,9 +858,23 @@ impl Core {
     fn apply_settings(&mut self, change: impl FnOnce(&mut Settings), fx: &mut Vec<Effect>) {
         let mut settings = self.state.device.saved.clone();
         change(&mut settings);
-        self.state.device.saved = settings.clone();
-        self.state.device.restarting = true;
-        fx.push(Effect::ApplySettings(settings));
+        self.state.device.saved = settings;
+        self.restart_to_apply(fx);
+    }
+
+    /// Saves the settings and restarts the player on them. A Wi-Fi join is left to finish
+    /// first; the player restarts after it.
+    fn restart_to_apply(&mut self, fx: &mut Vec<Effect>) {
+        let device = &mut self.state.device;
+        let saved = device.saved.clone();
+        if device.wifi_picker.joining.is_some() {
+            device.wifi_picker.restart_after = true;
+            device.connecting = None;
+            fx.push(Effect::SaveSettings(saved));
+        } else {
+            device.restarting = true;
+            fx.push(Effect::ApplySettings(saved));
+        }
     }
 
     fn on_bluetooth(&mut self, update: BtUpdate, fx: &mut Vec<Effect>) {
@@ -952,7 +966,9 @@ impl Core {
     /// earlier answer, or from the cached list it would appear in.
     fn knows_saved(&self, uri: &str) -> bool {
         // A list as long as the most that is loaded may go on, so only finding it there counts.
-        let listed = |len: usize, found: bool| found || len < crate::library::web_api::MAX_ITEMS;
+        // Entries that can't be used are left out after loading, so nearly as long counts too.
+        const SURELY_WHOLE: usize = crate::library::web_api::MAX_ITEMS - 50;
+        let listed = |len: usize, found: bool| found || len < SURELY_WHOLE;
         if self.state.liked.contains_key(uri) {
             return true;
         }
@@ -1412,8 +1428,7 @@ impl Core {
                     fx.push(Effect::MusicShare(false));
                 }
                 // The music service starts with the player, so this restarts it.
-                self.state.device.restarting = true;
-                fx.push(Effect::ApplySettings(self.state.device.saved.clone()));
+                self.restart_to_apply(fx);
             }
             UiAction::SetMusicShare(on) => {
                 if !self.state.music_share.available || !self.state.my_music {
@@ -2181,9 +2196,16 @@ impl Core {
         state.tracks.retain(|uri, slot| {
             slot.loading || uri.starts_with("ziggy:new:") || keep.contains(&uri.as_str())
         });
-        state
-            .artist_albums
-            .retain(|uri, slot| slot.loading || keep.contains(&uri.as_str()));
+        // An open or playing album may have its name and cover only from its artist's list.
+        state.artist_albums.retain(|uri, slot| {
+            slot.loading
+                || keep.contains(&uri.as_str())
+                || slot
+                    .data
+                    .iter()
+                    .flat_map(|albums| albums.iter())
+                    .any(|album| keep.contains(&album.uri.as_str()))
+        });
     }
 
     /// Asks again for the page's songs or albums if they were let go.

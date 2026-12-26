@@ -5,7 +5,8 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
-/// One file per profile, named by UUID, holding its network name. `up` fails for the UUIDs
+/// One file per profile, named by UUID, holding its network name; `open` lists the UUIDs of open
+/// networks. `up` fails for the UUIDs
 /// and network names in `bad`, with the text in `error`.
 const NMCLI: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKE/log"
@@ -17,6 +18,8 @@ case "$all" in
     "-t -f UUID,DEVICE connection show --active") echo "$(cat "$FAKE/active"):wlan0" ;;
     "--escape no -g 802-11-wireless.ssid connection show uuid "*)
         cat "$FAKE/profiles/${all##* }" ;;
+    "-g 802-11-wireless-security.key-mgmt connection show uuid "*)
+        grep -qx "${all##* }" "$FAKE/open" || echo wpa-psk ;;
     "connection add "*)
         while [ $# -gt 0 ]; do
             case "$1" in
@@ -25,7 +28,8 @@ case "$all" in
             esac
             shift
         done
-        echo "$ssid" > "$FAKE/profiles/$uuid" ;;
+        echo "$ssid" > "$FAKE/profiles/$uuid"
+        case "$all" in *key-mgmt*) ;; *) echo "$uuid" >> "$FAKE/open" ;; esac ;;
     "connection delete uuid "*) rm "$FAKE/profiles/${all##* }" ;;
     "--wait 45 connection up uuid "*)
         name=$(cat "$FAKE/profiles/${all##* }") || exit 10
@@ -47,6 +51,7 @@ impl Pi {
         std::fs::write(path.join("profiles/cabin-1"), "Cabin\n").unwrap();
         std::fs::write(path.join("active"), "home-1").unwrap();
         std::fs::write(path.join("bad"), "").unwrap();
+        std::fs::write(path.join("open"), "").unwrap();
         std::fs::write(path.join("nmcli"), NMCLI).unwrap();
         std::fs::set_permissions(path.join("nmcli"), PermissionsExt::from_mode(0o755)).unwrap();
         Pi(dir)
@@ -117,8 +122,35 @@ fn list_prints_networks_then_saved_names() {
     assert_eq!(code, 0);
     assert_eq!(
         out,
-        "*:80:WPA2:Home\n :50:WPA2:Next\\: Door\n--- saved\nCabin\nHome\n"
+        "*:80:WPA2:Home\n :50:WPA2:Next\\: Door\n--- saved\npassword:Cabin\npassword:Home\n"
     );
+}
+
+#[test]
+fn an_open_network_with_a_saved_ones_name_leaves_its_login_alone() {
+    let pi = Pi::new();
+    assert_eq!(pi.run("join", "Cabin\nopen\n\n").0, 0);
+    assert_eq!(pi.saved(), ["Cabin", "Cabin", "Home"]);
+    assert!(pi.0.path().join("profiles/cabin-1").exists());
+    let (_, out) = pi.run("list", "");
+    assert!(out.contains("open:Cabin\n") && out.contains("password:Cabin\n"));
+    // Joined again, the open login is replaced and the one with a password still isn't.
+    assert_eq!(pi.run("join", "Cabin\nopen\n\n").0, 0);
+    assert_eq!(pi.saved(), ["Cabin", "Cabin", "Home"]);
+    // Back to the one with a password, by its saved login.
+    assert_eq!(pi.run("join", "Cabin\nwpa\n\n").0, 0);
+    let active = std::fs::read_to_string(pi.0.path().join("active")).unwrap();
+    assert_eq!(active.trim(), "cabin-1");
+}
+
+#[test]
+fn names_keep_their_accents() {
+    let pi = Pi::new();
+    assert_eq!(pi.run("join", "John’s café 📶\nwpa\npassword\n").0, 0);
+    assert_eq!(pi.active(), "John’s café 📶");
+    let script = include_str!("../../../deploy/ziggy-wifi");
+    // Plain C makes nmcli print `?` for anything that isn't ASCII.
+    assert!(script.contains("export LC_ALL=C.UTF-8\n"));
 }
 
 #[test]

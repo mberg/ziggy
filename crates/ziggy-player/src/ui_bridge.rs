@@ -36,6 +36,7 @@ struct Bridge {
     book_chapters: Rc<VecModel<ChapterData>>,
     speakers: Rc<VecModel<SpeakerRowData>>,
     sonos_rooms: Rc<VecModel<SpeakerRowData>>,
+    wifi_networks: Rc<VecModel<SpeakerRowData>>,
     last: Option<AppState>,
 }
 
@@ -77,6 +78,8 @@ pub fn install(window: &AppWindow, image_requests: UnboundedSender<String>) {
     window.set_speakers(ModelRc::from(speakers.clone()));
     let sonos_rooms = Rc::new(VecModel::<SpeakerRowData>::default());
     window.set_sonos_rooms(ModelRc::from(sonos_rooms.clone()));
+    let wifi_networks = Rc::new(VecModel::<SpeakerRowData>::default());
+    window.set_wifi_networks(ModelRc::from(wifi_networks.clone()));
     let bridge = Bridge {
         window: window.as_weak(),
         covers,
@@ -93,6 +96,7 @@ pub fn install(window: &AppWindow, image_requests: UnboundedSender<String>) {
         book_chapters,
         speakers,
         sonos_rooms,
+        wifi_networks,
         last: None,
     };
     BRIDGE.with(|cell| *cell.borrow_mut() = Some(bridge));
@@ -644,7 +648,7 @@ impl Bridge {
                 status: r.status.as_str().into(),
             })
             .collect();
-        w.set_wifi_networks(ModelRc::new(VecModel::from(networks)));
+        sync(&self.wifi_networks, networks);
         w.set_powering_off(s.powering_off);
         w.set_update_version(s.update_version.as_str().into());
         w.set_update_message(s.update_message.as_str().into());

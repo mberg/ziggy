@@ -851,7 +851,9 @@ pub fn update(host: &str, player: PlayerSource) -> anyhow::Result<()> {
     }
     let config = install::read_config(&ssh).ok().flatten();
     let spotify_on = config.as_ref().is_none_or(devconfig::spotify_on);
-    let music_share = config.as_ref().is_some_and(devconfig::music_share_on);
+    let music_share = config
+        .as_ref()
+        .is_some_and(|c| install::music_shared(&ssh, c));
     let migrate = install::needs_soloist_migration(&ssh, spotify_on);
     if migrate && spotify_on {
         say("This player still uses the old Spotify player. Switching it to Spotify Soloist…");
@@ -928,7 +930,7 @@ fn update_unattended(r: &dyn Remote, player: PathBuf) -> anyhow::Result<()> {
     install_update(
         r,
         &PlayerSource::Local(player),
-        devconfig::music_share_on(&config),
+        install::music_shared(r, &config),
         install::installed_version(r),
     )
 }

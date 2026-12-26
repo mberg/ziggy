@@ -4,12 +4,14 @@
 # input, so the sudo rule has no open arguments and the password stays out of sudo's log.
 #
 #   list   prints one IN-USE:SIGNAL:SECURITY:SSID line per access point, then `--- saved`,
-#          then the name of each network with a saved login.
+#          then a KIND:SSID line for each saved login; the kind is `open` or `password`.
 #   join   reads three lines: the network's name, its security (open, wpa or sae), and a
 #          password, or an empty line to use the saved login. On failure it goes back to the
 #          network that was in use, and a login that didn't work isn't kept.
+#          An open network never uses or replaces the login of one with a password.
 #          Exits 0 when joined, 2 when the password is wrong, 1 for anything else.
-export LC_ALL=C
+# English messages, but names keep their accents and emoji.
+export LC_ALL=C.UTF-8
 
 profiles() {
     nmcli -t -f UUID,TYPE connection show | sed -n 's/:802-11-wireless$//p'
@@ -17,6 +19,20 @@ profiles() {
 
 ssid_of() {
     nmcli --escape no -g 802-11-wireless.ssid connection show uuid "$1" 2>/dev/null
+}
+
+# `open` or `password`. An open network can carry the name of one with a password, so a saved
+# login is only matched to its own kind.
+kind_of() {
+    case "$(nmcli -g 802-11-wireless-security.key-mgmt connection show uuid "$1" 2>/dev/null)" in
+        "") echo open ;;
+        *) echo password ;;
+    esac
+}
+
+# Whether profile $1 is a login for the network named $2 of kind $3.
+is_login_for() {
+    [ "$(ssid_of "$1")" = "$2" ] && [ "$(kind_of "$1")" = "$3" ]
 }
 
 new_uuid() {
@@ -29,7 +45,7 @@ list() {
         || exit 1
     echo '--- saved'
     for uuid in $(profiles); do
-        ssid_of "$uuid"
+        echo "$(kind_of "$uuid"):$(ssid_of "$uuid")"
     done
 }
 
@@ -38,6 +54,7 @@ join() {
     IFS= read -r security
     IFS= read -r password
     [ -n "$ssid" ] || exit 1
+    case "$security" in open) kind=open ;; *) kind=password ;; esac
     before=$(nmcli -t -f UUID,DEVICE connection show --active | sed -n 's/:wlan0$//p' | head -1)
 
     added=
@@ -56,7 +73,7 @@ join() {
     else
         uuid=
         for saved in $(profiles); do
-            if [ "$(ssid_of "$saved")" = "$ssid" ]; then
+            if is_login_for "$saved" "$ssid" "$kind"; then
                 uuid=$saved
                 break
             fi
@@ -66,10 +83,10 @@ join() {
     fi
 
     if out=$(nmcli --wait 45 connection up uuid "$uuid" 2>&1); then
-        # The new login replaces older ones for the same network.
+        # The new login replaces older ones for the same network and kind.
         if [ -n "$added" ]; then
             for old in $(profiles); do
-                if [ "$old" != "$uuid" ] && [ "$(ssid_of "$old")" = "$ssid" ]; then
+                if [ "$old" != "$uuid" ] && is_login_for "$old" "$ssid" "$kind"; then
                     nmcli connection delete uuid "$old" >/dev/null 2>&1
                 fi
             done

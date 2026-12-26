@@ -136,8 +136,9 @@ async fn join(
 }
 
 /// Networks from the helper's `list`: an `IN-USE:SIGNAL:SECURITY:SSID` line per access point,
-/// `--- saved`, then the names with a saved login. A network with several access points is
-/// listed once, at its strongest. The one in use comes first, then saved ones, then by signal.
+/// `--- saved`, then an `open:SSID` or `password:SSID` line per saved login. A network with
+/// several access points is listed once, at its strongest; an open one with the name of one with
+/// a password is a different network. The one in use comes first, then saved ones, then by signal.
 fn parse_networks(text: &str) -> Vec<WifiNetwork> {
     let (points, saved) = text.split_once("--- saved\n").unwrap_or((text, ""));
     let saved: Vec<&str> = saved.lines().collect();
@@ -151,14 +152,19 @@ fn parse_networks(text: &str) -> Vec<WifiNetwork> {
         if name.is_empty() {
             continue;
         }
+        let security = parse_security(security);
+        let login = match security {
+            WifiSecurity::Open => format!("open:{name}"),
+            _ => format!("password:{name}"),
+        };
         let found = WifiNetwork {
             name: name.clone(),
             signal: signal.parse().unwrap_or(0),
-            security: parse_security(security),
+            security,
             in_use: in_use == "*",
-            saved: saved.contains(&name.as_str()),
+            saved: saved.contains(&login.as_str()),
         };
-        match networks.iter_mut().find(|n| n.name == found.name) {
+        match networks.iter_mut().find(|n| n.key() == found.key()) {
             Some(known) => {
                 known.in_use |= found.in_use;
                 if found.signal > known.signal {
@@ -200,7 +206,7 @@ fn fake_networks() -> Vec<WifiNetwork> {
     parse_networks(&format!(
         "*:82:WPA2:Home\n :64:WPA2:Home\n :71:WPA2 WPA3:Upstairs\n :58:WPA2:{FAKE_FUSSY}\n \
          :44::Cafe Guest\n :31:WPA2 802.1X:Office\n :18:WPA2:{FAKE_FAR}\n\
-         --- saved\nHome\nUpstairs\n"
+         --- saved\npassword:Home\npassword:Upstairs\n"
     ))
 }
 
@@ -230,7 +236,7 @@ mod tests {
     fn networks_are_listed_once_with_the_one_in_use_and_saved_ones_first() {
         let networks = parse_networks(
             " :90:WPA2:Neighbour\n*:55:WPA2:Home\n :80:WPA2:Home\n :40:WPA3:Cabin\n \
-             :70::Cafe\\: Guest\n :60:WPA2:\n--- saved\nCabin\nHome\n",
+             :70::Cafe\\: Guest\n :60:WPA2:\n--- saved\npassword:Cabin\npassword:Home\n",
         );
         let rows: Vec<_> = networks
             .iter()
@@ -245,6 +251,28 @@ mod tests {
                 ("Cafe: Guest", 70, false, false),
             ]
         );
+    }
+
+    #[test]
+    fn an_open_network_with_a_saved_ones_name_is_listed_apart_and_not_as_saved() {
+        let networks = parse_networks(
+            " :40:WPA2:John’s: café\n :95::John’s: café\n--- saved\npassword:John’s: café\n"
+                .replace("s: ", "s\\: ")
+                .replace("password:John’s\\:", "password:John’s:")
+                .as_str(),
+        );
+        let rows: Vec<_> = networks
+            .iter()
+            .map(|n| (n.name.as_str(), n.security, n.saved))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("John’s: café", WifiSecurity::Wpa, true),
+                ("John’s: café", WifiSecurity::Open, false),
+            ]
+        );
+        assert_ne!(networks[0].key(), networks[1].key());
     }
 
     #[test]

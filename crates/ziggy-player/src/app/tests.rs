@@ -1119,6 +1119,7 @@ fn a_song_missing_from_a_cut_short_liked_list_is_asked_about() {
     };
     assert!(!asks(3, 9), "the whole list is loaded, so it isn't liked");
     assert!(asks(500, 900), "there may be more than was loaded");
+    assert!(asks(499, 900), "one that can't be used was left out");
     assert!(!asks(500, 9), "it's in what was loaded");
 }
 
@@ -2991,13 +2992,13 @@ fn saved_and_open_wifi_networks_join_without_asking() {
         [wifi_join("Cabin", WifiSecurity::Wpa3, None)]
     );
     c.handle(Input::WifiPicker(WifiUpdate::JoinFailed("Cabin".into())), 0);
-    assert_eq!(
-        crate::view::build(c.state()).settings.wifi_message,
-        "Couldn't join Cabin. It may be too far away."
-    );
+    // Its saved password may be out of date, so a new one can be typed.
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert!(entry.note.contains("password has changed"));
+    c.handle(ui(UiAction::CancelText), 0);
     assert!(!c.state().device.restarting);
     assert_eq!(
-        c.handle(ui(UiAction::PickWifi("Cafe".into())), 0),
+        c.handle(ui(UiAction::PickWifi("open\nCafe".into())), 0),
         [wifi_join("Cafe", WifiSecurity::Open, None)]
     );
 }
@@ -3128,4 +3129,52 @@ fn the_update_question_waits_for_typing_and_sleep() {
     assert!(crate::view::build(c.state()).update_question.is_some());
     c.handle(ui(UiAction::SetSleepTimer(Some(30))), 0);
     assert_eq!(crate::view::build(c.state()).update_question, None);
+}
+
+#[test]
+fn an_open_network_with_a_saved_ones_name_is_joined_as_open() {
+    let mut c = wifi_core();
+    c.handle(ui(UiAction::FindWifi), 0);
+    c.handle(
+        Input::WifiPicker(WifiUpdate::Found(vec![
+            wifi_network("Cabin", WifiSecurity::Wpa, true),
+            wifi_network("Cabin", WifiSecurity::Open, false),
+        ])),
+        0,
+    );
+    let rows = crate::view::build(c.state()).settings.wifi_networks;
+    assert_eq!(rows[0].status, "Saved · 60%");
+    assert_eq!(rows[1].status, "No password · 60%");
+    assert_eq!(
+        c.handle(ui(UiAction::PickWifi(rows[1].address.clone())), 0),
+        [wifi_join("Cabin", WifiSecurity::Open, None)]
+    );
+    let rows = crate::view::build(c.state()).settings.wifi_networks;
+    assert_eq!(rows[0].status, "Saved · 60%");
+    assert_eq!(rows[1].status, "Joining…");
+    c.handle(Input::WifiPicker(WifiUpdate::Joined("Cabin".into())), 0);
+    let rows = crate::view::build(c.state()).settings.wifi_networks;
+    assert_eq!(rows[0].status, "Saved · 60%");
+    assert_eq!(rows[1].status, "In use");
+}
+
+#[test]
+fn settings_changed_during_a_wifi_join_wait_for_it() {
+    for update in [
+        WifiUpdate::Joined("Cabin".into()),
+        WifiUpdate::JoinFailed("Cabin".into()),
+        WifiUpdate::WrongPassword("Cabin".into()),
+    ] {
+        let mut c = wifi_core();
+        c.handle(ui(UiAction::PickWifi("Cabin".into())), 0);
+        let fx = c.handle(ui(UiAction::SetMyMusic(true)), 0);
+        let saved = c.state().device.saved.clone();
+        assert_eq!(saved.my_music, Some(true));
+        assert_eq!(fx, [Effect::SaveSettings(saved.clone())]);
+        assert!(!c.state().device.restarting);
+        let fx = c.handle(Input::WifiPicker(update), 0);
+        assert_eq!(fx, [Effect::ApplySettings(saved)]);
+        assert!(c.state().device.restarting);
+        assert_eq!(c.state().text_entry, None);
+    }
 }

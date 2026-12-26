@@ -225,8 +225,12 @@ pub struct WifiPicker {
     pub available: bool,
     pub searching: bool,
     pub networks: Vec<crate::app::WifiNetwork>,
-    /// The network being joined.
+    /// The key of the network being joined.
     pub joining: Option<String>,
+    /// It's being joined with its saved password.
+    pub with_saved: bool,
+    /// Settings changed meanwhile that need a restart, which waits for the join.
+    pub restart_after: bool,
     /// How the last search or join went.
     pub message: Option<String>,
 }

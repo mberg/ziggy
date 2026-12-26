@@ -86,6 +86,17 @@ pub struct WifiNetwork {
     pub saved: bool,
 }
 
+impl WifiNetwork {
+    /// Tells apart an open network and one with a password that have the same name. The one
+    /// with a password goes by its name.
+    pub fn key(&self) -> String {
+        match self.security {
+            WifiSecurity::Open => format!("open\n{}", self.name),
+            _ => self.name.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WifiCommand {
     Search,
@@ -414,7 +425,7 @@ pub enum UiAction {
     UpdateLater,
     /// Settings: look for Wi-Fi networks.
     FindWifi,
-    /// Settings: join this network, asking for its password if it isn't saved.
+    /// Settings: join the network with this key, asking for its password if it isn't saved.
     PickWifi(String),
     EditPlaylist(String),
     FinishEditing,
