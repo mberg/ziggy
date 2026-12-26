@@ -84,6 +84,18 @@ export component AppWindow inherits Window {
     in property <bool> temperature-hot;
     in property <string> wifi;
     in property <bool> wifi-weak;
+    in property <bool> wifi-picker;
+    in property <bool> wifi-searching;
+    in property <bool> wifi-joining;
+    in property <[SpeakerRowData]> wifi-networks;
+    in property <string> wifi-message;
+    callback find-wifi();
+    callback pick-wifi(string);
+    in property <string> name-placeholder;
+    in property <string> name-note;
+    in property <string> name-show-label;
+    in property <string> name-save-label;
+    callback toggle-name-shown();
     in property <bool> powering-off;
     in property <bool> restarting;
     in property <string> search-query;
@@ -402,6 +414,13 @@ export component AppWindow inherits Window {
         temperature-hot: root.temperature-hot;
         wifi: root.wifi;
         wifi-weak: root.wifi-weak;
+        wifi-picker: root.wifi-picker;
+        wifi-searching: root.wifi-searching;
+        wifi-joining: root.wifi-joining;
+        wifi-networks: root.wifi-networks;
+        wifi-message: root.wifi-message;
+        find-wifi => { root.find-wifi(); }
+        pick-wifi(name) => { root.pick-wifi(name); }
         restarting: root.restarting;
         rename-device => { root.rename-device(); }
         find-speakers => { root.find-speakers(); }
@@ -532,6 +551,11 @@ export component AppWindow inherits Window {
         height: root.height - kb.height;
         title: root.name-title;
         text: root.name-text;
+        placeholder: root.name-placeholder;
+        note: root.name-note;
+        show-label: root.name-show-label;
+        save-label: root.name-save-label;
+        toggle-shown => { root.toggle-name-shown(); }
         save => { root.keyboard-done(); }
         cancel => { root.cancel-name(); }
     }

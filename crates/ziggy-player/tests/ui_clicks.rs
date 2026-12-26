@@ -91,6 +91,61 @@ fn ui_clicks() {
             .await;
         assert_eq!(length.get(), 60);
 
+        // Connection: a Wi-Fi network can be picked, except while another is being joined.
+        window.set_wifi_picker(true);
+        window.set_wifi_networks(slint::ModelRc::new(slint::VecModel::from(vec![
+            ziggy_player::SpeakerRowData {
+                address: "Cabin".into(),
+                name: "Cabin".into(),
+                status: "60%".into(),
+            },
+        ])));
+        let scroll = |delta_y| {
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(400.0, 300.0),
+                    delta_x: 0.0,
+                    delta_y,
+                });
+            slint::platform::update_timers_and_animations();
+        };
+        scroll(-400.0);
+        let finds = Rc::new(Cell::new(0));
+        let f = finds.clone();
+        window.on_find_wifi(move || f.set(f.get() + 1));
+        let picks = Rc::new(Cell::new(0));
+        let p = picks.clone();
+        window.on_pick_wifi(move |name| {
+            assert_eq!(name, "Cabin");
+            p.set(p.get() + 1);
+        });
+        for joining in [false, true] {
+            window.set_wifi_joining(joining);
+            for label in ["Wi-Fi networks", "Cabin"] {
+                visible_by_label(&window, label)
+                    .single_click(PointerEventButton::Left)
+                    .await;
+            }
+        }
+        assert_eq!((finds.get(), picks.get()), (1, 1));
+        window.set_wifi_joining(false);
+        window.set_wifi_networks(Default::default());
+        scroll(2000.0);
+
+        // The keyboard's symbols, for passwords.
+        window.set_keyboard_open(true);
+        let typed = Rc::new(std::cell::RefCell::new(String::new()));
+        let t = typed.clone();
+        window.on_key_pressed(move |k| t.borrow_mut().push_str(&k));
+        for label in ["#+=", "\\", "\"", "abc", "q"] {
+            visible_by_label(&window, label)
+                .single_click(PointerEventButton::Left)
+                .await;
+        }
+        assert_eq!(*typed.borrow(), "\\\"q");
+        window.set_keyboard_open(false);
+
         // Settings, at the bottom: Audiobooks turns on, then Sign in.
         window.set_books_url("http://nas.local:13378".into());
         let books_on = Rc::new(Cell::new(false));

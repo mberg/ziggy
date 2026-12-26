@@ -85,6 +85,7 @@ When setup finishes, the player is on the screen.
 - **Settings → Audiobooks** signs in to Audiobookshelf. Each player can use its own Audiobookshelf user.
 - **Settings → Colours** and **Sleep timer** take effect at once.
 - The top of **Settings** shows the Wi-Fi network, its signal and the Pi's temperature.
+- **Settings → Connection → Wi-Fi networks** lists the networks nearby, to switch to another one. Type its password once and the player saves it. If joining fails, the player goes back to the network it was on. A network that asks for a username, or hides its name, can't be joined from here.
 - **Settings → Connection → Reconnect** rejoins the Wi-Fi and Spotify, for when music or the library stops loading.
 - **Settings**, at the bottom, shows which version of Ziggy the player runs.
 - **Settings → Power → Turn off** shuts the Pi down safely before you unplug it.
@@ -114,6 +115,8 @@ Setup trims the boot:
 - there's no splash screen or boot delay, and no console login;
 - background package jobs are off;
 - **the player doesn't wait for Wi-Fi.** It shows your saved library straight away and connects to Spotify once the network is up.
+
+After you switch a player to another network, your computer must be on that network too for `ziggy update` and the other commands to reach it.
 
 If the Wi-Fi drops and stays down for 3 minutes, the player rejoins it by itself and reloads the library once it's back. After a power cut it keeps trying the saved Spotify sign-in until Spotify answers.
 

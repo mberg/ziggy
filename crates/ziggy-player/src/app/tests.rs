@@ -19,6 +19,7 @@ pub(crate) fn config() -> CoreConfig {
         voice: true,
         home: Vec::new(),
         airplay: false,
+        wifi_picker: true,
         spotify: true,
         my_music: false,
         music_share_available: false,
@@ -2866,4 +2867,186 @@ fn voice_on_a_card_only_player_searches_the_card() {
         Effect::Player(PlayerCommand::Load { context_uri, .. }) if context_uri == "local:album:a"
     )), "{fx:?}");
     assert!(!core.voice_context().spotify);
+}
+
+// ---- Wi-Fi picker ----
+
+fn wifi_network(name: &str, security: WifiSecurity, saved: bool) -> WifiNetwork {
+    WifiNetwork {
+        name: name.into(),
+        signal: 60,
+        security,
+        in_use: name == "Home",
+        saved,
+    }
+}
+
+/// Settings open, with the networks found.
+fn wifi_core() -> Core {
+    let mut c = core();
+    c.handle(ui(UiAction::ShowSection(Section::Settings)), 0);
+    assert_eq!(
+        c.handle(ui(UiAction::FindWifi), 0),
+        [Effect::Wifi(WifiCommand::Search)]
+    );
+    assert!(c.handle(ui(UiAction::FindWifi), 0).is_empty(), "only once");
+    c.handle(
+        Input::WifiPicker(WifiUpdate::Found(vec![
+            wifi_network("Home", WifiSecurity::Wpa, true),
+            wifi_network("Cabin", WifiSecurity::Wpa3, true),
+            wifi_network("Next Door", WifiSecurity::Wpa, false),
+            wifi_network("Cafe", WifiSecurity::Open, false),
+            wifi_network("Office", WifiSecurity::Unsupported, false),
+        ])),
+        0,
+    );
+    c
+}
+
+fn wifi_join(network: &str, security: WifiSecurity, password: Option<&str>) -> Effect {
+    Effect::Wifi(WifiCommand::Join {
+        network: network.into(),
+        security,
+        password: password.map(Into::into),
+    })
+}
+
+#[test]
+fn wifi_networks_are_listed_with_what_joining_takes() {
+    let c = wifi_core();
+    let s = crate::view::build(c.state()).settings;
+    assert!(s.wifi_picker && !s.wifi_searching);
+    let rows: Vec<_> = s
+        .wifi_networks
+        .iter()
+        .map(|r| (r.name.as_str(), r.status.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Home", "In use"),
+            ("Cabin", "Saved · 60%"),
+            ("Next Door", "60%"),
+            ("Cafe", "No password · 60%"),
+            ("Office", "Can't join · 60%"),
+        ]
+    );
+}
+
+#[test]
+fn a_new_wifi_network_asks_for_its_password_then_restarts_once_joined() {
+    let mut c = wifi_core();
+    assert!(
+        c.handle(ui(UiAction::PickWifi("Next Door".into())), 0)
+            .is_empty()
+    );
+    for key in ["p", "4", "$", " "] {
+        c.handle(ui(UiAction::KeyPressed(key.into())), 0);
+    }
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert_eq!(entry.title, "Wi-Fi password for Next Door");
+    assert_eq!(
+        (entry.text.as_str(), entry.show_label.as_str()),
+        ("••••", "Show")
+    );
+    c.handle(ui(UiAction::ToggleTextShown), 0);
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert_eq!(
+        (entry.text.as_str(), entry.show_label.as_str()),
+        ("p4$ ", "Hide")
+    );
+
+    // Too short: the field stays open and says why.
+    assert!(c.handle(ui(UiAction::KeyboardDone), 0).is_empty());
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert!(entry.note.contains("8 to 63"));
+
+    c.handle(ui(UiAction::KeyPressed("word".into())), 0);
+    assert_eq!(
+        c.handle(ui(UiAction::KeyboardDone), 0),
+        [wifi_join("Next Door", WifiSecurity::Wpa, Some("p4$ word"))]
+    );
+    assert_eq!(c.state().text_entry, None);
+    assert!(crate::view::build(c.state()).settings.wifi_joining);
+    assert!(
+        c.handle(ui(UiAction::PickWifi("Cabin".into())), 0)
+            .is_empty(),
+        "one at a time"
+    );
+    assert!(c.handle(ui(UiAction::Reconnect), 0).is_empty());
+
+    let fx = c.handle(Input::WifiPicker(WifiUpdate::Joined("Next Door".into())), 0);
+    assert_eq!(fx, [Effect::ApplySettings(c.state().device.saved.clone())]);
+    let s = crate::view::build(c.state()).settings;
+    assert_eq!(s.wifi_message, "Joined Next Door. Restarting the player…");
+    assert_eq!(s.wifi_networks[2].status, "In use");
+    assert_eq!(s.wifi_networks[0].status, "Saved · 60%");
+}
+
+#[test]
+fn saved_and_open_wifi_networks_join_without_asking() {
+    let mut c = wifi_core();
+    assert_eq!(
+        c.handle(ui(UiAction::PickWifi("Cabin".into())), 0),
+        [wifi_join("Cabin", WifiSecurity::Wpa3, None)]
+    );
+    c.handle(Input::WifiPicker(WifiUpdate::JoinFailed("Cabin".into())), 0);
+    assert_eq!(
+        crate::view::build(c.state()).settings.wifi_message,
+        "Couldn't join Cabin. It may be too far away."
+    );
+    assert!(!c.state().device.restarting);
+    assert_eq!(
+        c.handle(ui(UiAction::PickWifi("Cafe".into())), 0),
+        [wifi_join("Cafe", WifiSecurity::Open, None)]
+    );
+}
+
+#[test]
+fn a_wrong_wifi_password_asks_again() {
+    let mut c = wifi_core();
+    // The saved password was changed on the router.
+    c.handle(ui(UiAction::PickWifi("Cabin".into())), 0);
+    c.handle(
+        Input::WifiPicker(WifiUpdate::WrongPassword("Cabin".into())),
+        0,
+    );
+    let entry = crate::view::build(c.state()).text_entry.unwrap();
+    assert_eq!(entry.text, "");
+    assert_eq!(entry.note, "Cabin didn't accept that password. Try again.");
+    c.handle(ui(UiAction::KeyPressed("new password".into())), 0);
+    assert_eq!(
+        c.handle(ui(UiAction::KeyboardDone), 0),
+        [wifi_join("Cabin", WifiSecurity::Wpa3, Some("new password"))]
+    );
+
+    // Typing something else when the answer comes: only a message, and nothing is lost.
+    c.handle(ui(UiAction::RenameDevice), 0);
+    let before = c.state().text_entry.clone();
+    c.handle(
+        Input::WifiPicker(WifiUpdate::WrongPassword("Cabin".into())),
+        0,
+    );
+    assert_eq!(c.state().text_entry, before);
+    assert!(c.state().device.wifi_picker.message.is_some());
+}
+
+#[test]
+fn the_network_in_use_and_ones_ziggy_cant_join_do_nothing() {
+    let mut c = wifi_core();
+    assert!(
+        c.handle(ui(UiAction::PickWifi("Home".into())), 0)
+            .is_empty()
+    );
+    assert!(
+        c.handle(ui(UiAction::PickWifi("Office".into())), 0)
+            .is_empty()
+    );
+    assert_eq!(c.state().text_entry, None);
+    assert!(
+        crate::view::build(c.state())
+            .settings
+            .wifi_message
+            .starts_with("Ziggy can't join Office")
+    );
 }

@@ -120,7 +120,7 @@ pub fn parse_network(nmcli: &str) -> Option<(String, String)> {
 }
 
 /// Splits one line of `nmcli -t` output on unescaped colons.
-fn split_terse(line: &str) -> Vec<String> {
+pub(crate) fn split_terse(line: &str) -> Vec<String> {
     let mut fields = vec![String::new()];
     let mut chars = line.chars();
     while let Some(c) = chars.next() {

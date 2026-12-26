@@ -254,6 +254,12 @@ pub fn wire_callbacks(window: &AppWindow, inputs: UnboundedSender<Input>) {
     let s = send.clone();
     window.on_reconnect(move || s(UiAction::Reconnect));
     let s = send.clone();
+    window.on_find_wifi(move || s(UiAction::FindWifi));
+    let s = send.clone();
+    window.on_pick_wifi(move |name| s(UiAction::PickWifi(name.to_string())));
+    let s = send.clone();
+    window.on_toggle_name_shown(move || s(UiAction::ToggleTextShown));
+    let s = send.clone();
     window.on_connect_speaker(move |address| s(UiAction::ConnectSpeaker(address.to_string())));
     let s = send.clone();
     window.on_choose_sonos(move |uuid| s(UiAction::ChooseSonos(uuid.to_string())));
@@ -572,6 +578,10 @@ impl Bridge {
         if let Some(entry) = &v.text_entry {
             w.set_name_title(entry.title.as_str().into());
             w.set_name_text(entry.text.as_str().into());
+            w.set_name_placeholder(entry.placeholder.as_str().into());
+            w.set_name_note(entry.note.as_str().into());
+            w.set_name_show_label(entry.show_label.as_str().into());
+            w.set_name_save_label(entry.save_label.as_str().into());
         }
         w.set_confirm_delete(
             v.confirm_delete
@@ -617,6 +627,20 @@ impl Bridge {
         w.set_temperature_hot(s.temperature_hot);
         w.set_wifi(s.wifi.as_str().into());
         w.set_wifi_weak(s.wifi_weak);
+        w.set_wifi_picker(s.wifi_picker);
+        w.set_wifi_searching(s.wifi_searching);
+        w.set_wifi_joining(s.wifi_joining);
+        w.set_wifi_message(s.wifi_message.as_str().into());
+        let networks: Vec<SpeakerRowData> = s
+            .wifi_networks
+            .iter()
+            .map(|r| SpeakerRowData {
+                address: r.address.as_str().into(),
+                name: r.name.as_str().into(),
+                status: r.status.as_str().into(),
+            })
+            .collect();
+        w.set_wifi_networks(ModelRc::new(VecModel::from(networks)));
         w.set_powering_off(s.powering_off);
         let speakers: Vec<SpeakerRowData> = s
             .speakers

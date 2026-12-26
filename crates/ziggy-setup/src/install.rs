@@ -12,6 +12,8 @@ pub const PLAYER_ASSET: &str = "ziggy-player-linux-arm64.tar.gz";
 const PROVISION: &str = include_str!("../../../deploy/provision-remote.sh");
 const SERVICE: &str = include_str!("../../../deploy/ziggy-player.service");
 const WIFI_WATCH: &str = include_str!("../../../deploy/ziggy-wifi-watch");
+/// Lists and joins Wi-Fi networks for the picker in Settings; the player runs it through sudo.
+const WIFI_HELPER: &str = include_str!("../../../deploy/ziggy-wifi");
 const WIFI_WATCH_SERVICE: &str = include_str!("../../../deploy/ziggy-wifi-watch.service");
 const SMB_CONF: &str = include_str!("../../../deploy/smb.conf");
 const WAKE_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models";
@@ -322,24 +324,33 @@ pub fn set_share_password(r: &dyn Remote, password: Option<&str>) -> anyhow::Res
 }
 
 /// What the player's service user may run through sudo, and nothing else: shutting the Pi down
-/// (Turn off) and rejoining the Wi-Fi (Reconnect), both from Settings, and starting or stopping
+/// (Turn off), rejoining the Wi-Fi (Reconnect), and listing and joining Wi-Fi networks, all from
+/// Settings, and starting or stopping
 /// the shared music folder (Samba's smbd), from Settings and when the player starts.
-pub const PLAYER_SUDOERS: &str = "# Ziggy: the Turn off, Reconnect and Shared folder settings.\n\
+pub const PLAYER_SUDOERS: &str = "# Ziggy: the Turn off, Reconnect, Wi-Fi networks and Shared folder settings.\n\
     ziggy-player ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff\n\
     ziggy-player ALL=(root) NOPASSWD: /usr/bin/nmcli --wait 45 device connect wlan0\n\
+    ziggy-player ALL=(root) NOPASSWD: /usr/local/lib/ziggy/wifi list\n\
+    ziggy-player ALL=(root) NOPASSWD: /usr/local/lib/ziggy/wifi join\n\
     ziggy-player ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now smbd\n\
     ziggy-player ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now smbd\n";
 
-/// Installs the sudo rules for Turn off, Reconnect and the shared folder, checked with visudo
-/// first. Safe to run again.
+/// Installs the Wi-Fi helper and the sudo rules for Turn off, Reconnect, Wi-Fi networks and the
+/// shared folder, checked with visudo first. Safe to run again.
 pub fn allow_player_commands(r: &dyn Remote) -> anyhow::Result<()> {
+    r.upload(
+        WIFI_HELPER.as_bytes(),
+        "/usr/local/lib/ziggy/wifi",
+        "755",
+        None,
+    )?;
     r.upload(PLAYER_SUDOERS.as_bytes(), "/tmp/ziggy-power", "440", None)?;
     r.run(
         "sudo visudo -cf /tmp/ziggy-power >/dev/null \
          && sudo install -m 440 /tmp/ziggy-power /etc/sudoers.d/020_ziggy-player-power; \
          rc=$?; sudo rm -f /tmp/ziggy-power; exit $rc",
     )
-    .context("allowing the Turn off, Reconnect and Shared folder settings")?;
+    .context("allowing the Turn off, Reconnect, Wi-Fi networks and Shared folder settings")?;
     Ok(())
 }
 
@@ -599,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_off_reconnect_and_sharing_are_the_only_things_the_player_may_sudo() {
+    fn turn_off_reconnect_wifi_and_sharing_are_the_only_things_the_player_may_sudo() {
         let r = FakeRemote::default();
         allow_player_commands(&r).unwrap();
         let rule = r.file("/tmp/ziggy-power").unwrap();
@@ -608,12 +619,18 @@ mod tests {
             "ziggy-player ALL=(root) NOPASSWD: /usr/bin/nmcli --wait 45 device connect wlan0\n"
         ));
         for line in [
+            "ziggy-player ALL=(root) NOPASSWD: /usr/local/lib/ziggy/wifi list\n",
+            "ziggy-player ALL=(root) NOPASSWD: /usr/local/lib/ziggy/wifi join\n",
             "ziggy-player ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now smbd\n",
             "ziggy-player ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now smbd\n",
         ] {
             assert!(rule.contains(line), "{rule}");
         }
-        assert_eq!(rule.lines().filter(|l| !l.starts_with('#')).count(), 4);
+        assert_eq!(rule.lines().filter(|l| !l.starts_with('#')).count(), 6);
+        assert_eq!(
+            r.file("/usr/local/lib/ziggy/wifi").as_deref(),
+            Some(WIFI_HELPER)
+        );
         assert!(r.all_scripts().contains("visudo -cf /tmp/ziggy-power"));
     }
 

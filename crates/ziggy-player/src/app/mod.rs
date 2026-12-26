@@ -5,6 +5,7 @@ pub mod state;
 #[cfg(test)]
 pub(crate) mod tests;
 mod voice;
+mod wifi;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -76,6 +77,8 @@ pub struct CoreConfig {
     pub home: Vec<crate::home::types::Page>,
     /// The AirPlay receiver can run here.
     pub airplay: bool,
+    /// Wi-Fi networks can be listed and joined here.
+    pub wifi_picker: bool,
     /// False on a card-only player.
     pub spotify: bool,
     /// My music is on: from Settings, the config, or a card-only player.
@@ -208,6 +211,10 @@ impl Core {
                 device_name: cfg.device_name.clone(),
                 speaker: cfg.speaker.clone(),
                 bluetooth: cfg.bluetooth,
+                wifi_picker: WifiPicker {
+                    available: cfg.wifi_picker,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             books: {
@@ -317,6 +324,7 @@ impl Core {
             Input::Voice(update) => self.on_voice(update, now_ms, &mut fx),
             Input::Temperature(c) => self.state.device.temperature_c = c,
             Input::Wifi(wifi) => self.on_wifi(wifi, now_ms, &mut fx),
+            Input::WifiPicker(update) => self.on_wifi_picker(update, &mut fx),
             Input::PairingNeeded(needed) => self.state.pairing_needed = needed,
             Input::AirPlay(update) => self.on_airplay(update, now_ms, &mut fx),
             Input::Music(MusicUpdate::Search { query, results }) => {
@@ -597,7 +605,7 @@ impl Core {
             return;
         };
         let name = entry.text.trim().to_string();
-        if name.is_empty() {
+        if name.is_empty() || self.wifi_password_refused() {
             return;
         }
         let Some(entry) = self.state.text_entry.take() else {
@@ -664,6 +672,9 @@ impl Core {
                     username,
                     password,
                 }));
+            }
+            TextPurpose::WifiPassword { network, .. } => {
+                self.join_wifi(&network, Some(entry.text), fx);
             }
             TextPurpose::DeviceName => {
                 let name: String = name.chars().take(MAX_DEVICE_NAME_CHARS).collect();
@@ -1363,6 +1374,9 @@ impl Core {
                 }
             }
             UiAction::CancelText => self.state.text_entry = None,
+            UiAction::ToggleTextShown => self.toggle_wifi_password_shown(),
+            UiAction::FindWifi => self.find_wifi(fx),
+            UiAction::PickWifi(name) => self.pick_wifi(name, fx),
             UiAction::OpenPicker(track_uri) => {
                 self.state.picker_album = self.find_track(&track_uri).and_then(|t| {
                     t.album_uri
@@ -1636,7 +1650,8 @@ impl Core {
                 }
             }
             UiAction::Reconnect => {
-                if !self.state.device.reconnecting {
+                let device = &self.state.device;
+                if !device.reconnecting && device.wifi_picker.joining.is_none() {
                     self.state.device.reconnecting = true;
                     fx.push(Effect::Reconnect);
                 }
