@@ -1,0 +1,29 @@
+import { ListView } from "std-widgets.slint";
+import { TileData } from "../types.slint";
+import { Tile } from "tile.slint";
+
+// Albums, playlists or artists as tiles, four to a row. Only the rows on screen exist, so a
+// long list costs no more memory than a short one, and covers load as they come into view.
+export component TileGrid inherits Rectangle {
+    in property <[TileData]> tiles;
+    callback open(string);
+    property <int> columns: 4;
+    property <length> pad: 16px;
+    property <length> tile-w: (root.width - 2 * root.pad) / root.columns;
+    property <length> art: root.tile-w - 12px;
+    property <length> tile-h: root.art + 72px;
+    ListView {
+        for row in Math.ceil(root.tiles.length / root.columns): Rectangle {
+            height: root.tile-h;
+            for column in Math.min(root.columns, root.tiles.length - row * root.columns): Tile {
+                x: root.pad + column * root.tile-w;
+                y: 0;
+                width: root.tile-w;
+                height: root.tile-h;
+                art-size: root.art;
+                data: root.tiles[row * root.columns + column];
+                clicked => { root.open(self.data.uri); }
+            }
+        }
+    }
+}

@@ -10,7 +10,15 @@ use image::RgbaImage;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-pub type ImageSink = Arc<dyn Fn(String, Option<RgbaImage>) + Send + Sync>;
+/// What became of a cover that was asked for.
+pub enum Loaded {
+    Image(RgbaImage),
+    Failed,
+    /// Passed over, because newer covers were wanted first.
+    Skipped,
+}
+
+pub type ImageSink = Arc<dyn Fn(String, Loaded) + Send + Sync>;
 
 pub struct ImageLoader {
     client: reqwest::Client,
@@ -222,7 +230,12 @@ impl ImageLoader {
     }
 }
 
-/// Loads requested URLs, at most 3 at a time, and hands results to `sink`.
+/// Covers waiting to load. More than a screen shows, so when a quick scroll asks for more, the
+/// oldest have already left the screen.
+const WAITING: usize = 24;
+
+/// Loads requested URLs, at most 3 at a time, and hands results to `sink`. When too many wait,
+/// the oldest are passed over so what's on screen now isn't held up.
 pub fn spawn_image_loader(
     loader: Arc<ImageLoader>,
     mut requests: UnboundedReceiver<String>,
@@ -230,17 +243,36 @@ pub fn spawn_image_loader(
 ) {
     let limit = Arc::new(Semaphore::new(3));
     tokio::spawn(async move {
-        while let Some(url) = requests.recv().await {
-            let (loader, sink, limit) = (loader.clone(), sink.clone(), limit.clone());
-            tokio::spawn(async move {
-                let Ok(_permit) = limit.acquire_owned().await else {
-                    return;
-                };
-                let result = loader.load(&url).await;
-                if let Err(e) = &result {
-                    tracing::warn!("cover {url} failed: {e:#}");
+        let mut waiting = std::collections::VecDeque::new();
+        loop {
+            let permit = tokio::select! {
+                biased;
+                request = requests.recv() => {
+                    let Some(url) = request else { return };
+                    waiting.push_back(url);
+                    if waiting.len() > WAITING
+                        && let Some(old) = waiting.pop_front()
+                    {
+                        sink(old, Loaded::Skipped);
+                    }
+                    continue;
                 }
-                sink(url, result.ok());
+                permit = limit.clone().acquire_owned(), if !waiting.is_empty() => permit,
+            };
+            let (Ok(permit), Some(url)) = (permit, waiting.pop_front()) else {
+                return;
+            };
+            let (loader, sink) = (loader.clone(), sink.clone());
+            tokio::spawn(async move {
+                let _permit = permit;
+                let loaded = match loader.load(&url).await {
+                    Ok(image) => Loaded::Image(image),
+                    Err(e) => {
+                        tracing::warn!("cover {url} failed: {e:#}");
+                        Loaded::Failed
+                    }
+                };
+                sink(url, loaded);
             });
         }
     });
