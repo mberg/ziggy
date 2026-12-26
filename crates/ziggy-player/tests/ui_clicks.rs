@@ -91,6 +91,61 @@ fn ui_clicks() {
             .await;
         assert_eq!(length.get(), 60);
 
+        // Connection: a Wi-Fi network can be picked, except while another is being joined.
+        window.set_wifi_picker(true);
+        window.set_wifi_networks(slint::ModelRc::new(slint::VecModel::from(vec![
+            ziggy_player::SpeakerRowData {
+                address: "Cabin".into(),
+                name: "Cabin".into(),
+                status: "60%".into(),
+            },
+        ])));
+        let scroll = |delta_y| {
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(400.0, 300.0),
+                    delta_x: 0.0,
+                    delta_y,
+                });
+            slint::platform::update_timers_and_animations();
+        };
+        scroll(-400.0);
+        let finds = Rc::new(Cell::new(0));
+        let f = finds.clone();
+        window.on_find_wifi(move || f.set(f.get() + 1));
+        let picks = Rc::new(Cell::new(0));
+        let p = picks.clone();
+        window.on_pick_wifi(move |name| {
+            assert_eq!(name, "Cabin");
+            p.set(p.get() + 1);
+        });
+        for joining in [false, true] {
+            window.set_wifi_joining(joining);
+            for label in ["Wi-Fi networks", "Cabin"] {
+                visible_by_label(&window, label)
+                    .single_click(PointerEventButton::Left)
+                    .await;
+            }
+        }
+        assert_eq!((finds.get(), picks.get()), (1, 1));
+        window.set_wifi_joining(false);
+        window.set_wifi_networks(Default::default());
+        scroll(2000.0);
+
+        // The keyboard's symbols, for passwords.
+        window.set_keyboard_open(true);
+        let typed = Rc::new(std::cell::RefCell::new(String::new()));
+        let t = typed.clone();
+        window.on_key_pressed(move |k| t.borrow_mut().push_str(&k));
+        for label in ["#+=", "\\", "\"", "abc", "q"] {
+            visible_by_label(&window, label)
+                .single_click(PointerEventButton::Left)
+                .await;
+        }
+        assert_eq!(*typed.borrow(), "\\\"q");
+        window.set_keyboard_open(false);
+
         // Settings, at the bottom: Audiobooks turns on, then Sign in.
         window.set_books_url("http://nas.local:13378".into());
         let books_on = Rc::new(Cell::new(false));
@@ -105,6 +160,14 @@ fn ui_clicks() {
                 position: LogicalPosition::new(400.0, 300.0),
                 delta_x: 0.0,
                 delta_y: -2000.0,
+            });
+        // The switch is a little above the very bottom.
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(400.0, 300.0),
+                delta_x: 0.0,
+                delta_y: 80.0,
             });
         slint::platform::update_timers_and_animations();
         visible_by_label(&window, "On")
@@ -121,10 +184,47 @@ fn ui_clicks() {
                 delta_y: -2000.0,
             });
         slint::platform::update_timers_and_animations();
+        // The app's version shows at the very bottom, taken from the build.
+        let (image_tx, _image_rx) = tokio::sync::mpsc::unbounded_channel();
+        ziggy_player::ui_bridge::install(&window, image_tx);
+        visible_by_label(&window, concat!("Ziggy ", env!("CARGO_PKG_VERSION")));
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(400.0, 300.0),
+                delta_x: 0.0,
+                delta_y: 80.0,
+            });
+        slint::platform::update_timers_and_animations();
         visible_by_label(&window, "Sign in")
             .single_click(PointerEventButton::Left)
             .await;
         assert!(sign_in.get(), "Sign in starts signing in");
+
+        // The update question, over any screen; and the same update in Settings.
+        let updates = Rc::new(Cell::new(0));
+        let u = updates.clone();
+        window.on_install_update(move || u.set(u.get() + 1));
+        let later = Rc::new(Cell::new(0));
+        let l = later.clone();
+        window.on_update_later(move || l.set(l.get() + 1));
+        window.set_screen(ScreenKind::Grid);
+        window.set_update_question("0.4.0".into());
+        for label in ["Later", "Update now"] {
+            visible_by_label(&window, label)
+                .single_click(PointerEventButton::Left)
+                .await;
+        }
+        assert_eq!((later.get(), updates.get()), (1, 1));
+        window.set_update_question("".into());
+        window.set_screen(ScreenKind::Settings);
+        window.set_update_version("0.4.0".into());
+        scroll(3000.0);
+        visible_by_label(&window, "Update now")
+            .single_click(PointerEventButton::Left)
+            .await;
+        assert_eq!(updates.get(), 2);
+        window.set_update_version("".into());
 
         // Books: the search field opens the keyboard and a book opens its page.
         window.set_screen(ScreenKind::Books);

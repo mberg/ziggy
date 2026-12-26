@@ -1,0 +1,11 @@
+[Unit]
+Description=Put the old Ziggy back after an update that was cut off
+ConditionPathExists=/var/lib/ziggy-update/undo
+Before=ziggy-player.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /var/lib/ziggy-update/undo/run undo
+
+[Install]
+WantedBy=multi-user.target

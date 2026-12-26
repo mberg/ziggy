@@ -42,8 +42,12 @@ export component Keyboard inherits Rectangle {
     in property <bool> shown;
     // The next letter comes out uppercase, like a phone keyboard.
     property <bool> shifted: false;
+    // Symbols show instead of letters.
+    property <bool> symbols: false;
     changed shown => {
         if (self.shown) {
+            root.symbols = false;
+            root.shifted = false;
             keys.focus();
         }
     }
@@ -86,7 +90,19 @@ export component Keyboard inherits Rectangle {
                 tapped(v) => { root.key(v); }
             }
         }
-        HorizontalLayout {
+        // Every symbol a Wi-Fi password can have.
+        for row in root.symbols ? [
+            ["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"],
+            ["-", "_", "=", "+", "[", "]", "{", "}", "|", "\\", "~"],
+            [";", ":", "\"", "'", ",", ".", "/", "?", "<", ">", "`"],
+        ] : []: HorizontalLayout {
+            spacing: 6px;
+            for k in row: KeyCap {
+                label: k;
+                tapped(v) => { root.key(v); }
+            }
+        }
+        if !root.symbols: HorizontalLayout {
             spacing: 6px;
             for k in ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]: KeyCap {
                 label: root.shifted ? k.to-uppercase() : k;
@@ -96,7 +112,7 @@ export component Keyboard inherits Rectangle {
                 }
             }
         }
-        HorizontalLayout {
+        if !root.symbols: HorizontalLayout {
             spacing: 6px;
             padding-left: 36px;
             padding-right: 36px;
@@ -108,7 +124,7 @@ export component Keyboard inherits Rectangle {
                 }
             }
         }
-        HorizontalLayout {
+        if !root.symbols: HorizontalLayout {
             spacing: 6px;
             KeyCap {
                 special: true;
@@ -132,6 +148,12 @@ export component Keyboard inherits Rectangle {
                 special: true;
                 icon: @image-url("../icons/backspace.svg");
                 tapped => { root.backspace(); }
+            }
+            KeyCap {
+                horizontal-stretch: 2;
+                special: true;
+                label: root.symbols ? "abc" : "#+=";
+                tapped => { root.symbols = !root.symbols; }
             }
             KeyCap {
                 horizontal-stretch: 6;

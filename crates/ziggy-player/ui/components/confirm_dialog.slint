@@ -5,6 +5,9 @@ component DialogButton inherits Rectangle {
     in property <color> fill: Theme.surface-hi;
     in property <color> text-color: Theme.text;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
     height: Theme.touch;
     border-radius: root.height / 2;
     background: touch.pressed ? root.fill.darker(0.2) : root.fill;
@@ -60,6 +63,52 @@ export component ConfirmDelete inherits Rectangle {
                 DialogButton {
                     label: "Delete";
                     fill: Theme.danger;
+                    clicked => { root.confirm(); }
+                }
+            }
+        }
+    }
+}
+
+// Asks whether to install a newer version. Only the buttons answer it: a tap beside it, or one
+// meant for the screen behind, does nothing.
+export component UpdateQuestion inherits Rectangle {
+    in property <string> version;
+    callback confirm();
+    callback cancel();
+    background: #000000a0;
+    TouchArea {}
+    Rectangle {
+        width: 480px;
+        height: 240px;
+        border-radius: Theme.radius;
+        background: Theme.surface;
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text {
+                text: "Update to Ziggy " + root.version + "?";
+                color: Theme.text;
+                font-size: 22px;
+                font-weight: 800;
+            }
+            Text {
+                text: "It takes a few minutes, and music stops while Ziggy restarts. You can also do it later from Settings.";
+                color: Theme.text-dim;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+            Rectangle {}
+            HorizontalLayout {
+                spacing: 12px;
+                DialogButton {
+                    label: "Later";
+                    clicked => { root.cancel(); }
+                }
+                DialogButton {
+                    label: "Update now";
+                    fill: Theme.accent;
+                    text-color: Theme.accent-text;
                     clicked => { root.confirm(); }
                 }
             }

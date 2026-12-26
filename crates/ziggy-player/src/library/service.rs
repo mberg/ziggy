@@ -20,7 +20,8 @@ const LIKED_FRESH: std::time::Duration = std::time::Duration::from_secs(30 * 60)
 const ARTIST_FRESH: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 fn version_key(uri: &str) -> String {
-    format!("version-{uri}")
+    // "2": lists saved before songs had their Spotify positions are fetched again.
+    format!("version2-{uri}")
 }
 
 /// The playlist's current version, from the cached playlist list.

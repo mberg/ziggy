@@ -1,11 +1,13 @@
-//! Running commands on the Pi over SSH, using the computer's own SSH setup and keys.
+//! Running commands on the Pi over SSH, using the computer's own SSH setup and keys, or on
+//! this computer when it is the player.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, bail};
 
-/// What the installer needs from a device. `Ssh` is the real one; tests use a fake.
+/// What the installer needs from a device: `Ssh` reaches one from a computer, `Here` is the
+/// player itself, and tests use a fake.
 pub trait Remote {
     /// Runs a shell script on the device and returns what it printed.
     fn run(&self, script: &str) -> anyhow::Result<String>;
@@ -50,23 +52,7 @@ impl Ssh {
     }
 
     fn with_input(&self, remote: &str, input: &[u8]) -> anyhow::Result<String> {
-        let mut child = self
-            .command(remote)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("running ssh")?;
-        child.stdin.take().expect("stdin").write_all(input)?;
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            bail!(
-                "on {}: {}",
-                self.host,
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        with_input(&mut self.command(remote), input).with_context(|| format!("on {}", self.host))
     }
 
     /// Whether the device answers over SSH without a password prompt.
@@ -88,6 +74,56 @@ impl Ssh {
         c.args(["-t", &self.host, remote]);
         c.status()?;
         Ok(())
+    }
+}
+
+/// Runs a command with this on its standard input and returns what it printed.
+fn with_input(command: &mut Command, input: &[u8]) -> anyhow::Result<String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("running {program}"))?;
+    child.stdin.take().expect("stdin").write_all(input)?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The player itself, for an update started on its own screen.
+pub struct Here;
+
+impl Remote for Here {
+    fn run(&self, script: &str) -> anyhow::Result<String> {
+        with_input(Command::new("bash").arg("-se"), script.as_bytes())
+    }
+
+    fn upload(
+        &self,
+        bytes: &[u8],
+        path: &str,
+        mode: &str,
+        owner: Option<&str>,
+    ) -> anyhow::Result<()> {
+        with_input(
+            Command::new("bash")
+                .arg("-c")
+                .arg(upload_script(path, mode, owner)),
+            bytes,
+        )?;
+        Ok(())
+    }
+
+    fn read(&self, path: &str) -> anyhow::Result<Option<String>> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {path}")),
+        }
     }
 }
 
@@ -166,6 +202,21 @@ fn upload_script(path: &str, mode: &str, owner: Option<&str>) -> String {
 #[cfg(test)]
 mod upload_tests {
     use super::*;
+
+    #[test]
+    fn scripts_run_here_and_say_why_they_failed() {
+        assert_eq!(Here.run("x=1\necho \"got $x\"").unwrap(), "got 1\n");
+        let error = Here.run("echo broken >&2\nexit 3").unwrap_err();
+        assert_eq!(error.to_string(), "broken");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        assert_eq!(Here.read(file.to_str().unwrap()).unwrap(), None);
+        std::fs::write(&file, "a = 1\n").unwrap();
+        assert_eq!(
+            Here.read(file.to_str().unwrap()).unwrap().as_deref(),
+            Some("a = 1\n")
+        );
+    }
 
     #[test]
     fn uploads_are_saved_then_swapped_in() {

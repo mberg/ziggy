@@ -10,7 +10,15 @@ use image::RgbaImage;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-pub type ImageSink = Arc<dyn Fn(String, Option<RgbaImage>) + Send + Sync>;
+/// What became of a cover that was asked for.
+pub enum Loaded {
+    Image(RgbaImage),
+    Failed,
+    /// Passed over, because newer covers were wanted first.
+    Skipped,
+}
+
+pub type ImageSink = Arc<dyn Fn(String, Loaded) + Send + Sync>;
 
 pub struct ImageLoader {
     client: reqwest::Client,
@@ -109,6 +117,27 @@ pub fn decode(bytes: &[u8], max_px: u32) -> anyhow::Result<RgbaImage> {
         img
     };
     Ok(img.to_rgba8())
+}
+
+/// Downloaded covers kept on the card, about 150 MB.
+const KEEP_FILES: usize = 2000;
+
+/// Deletes the oldest downloaded covers beyond `keep`.
+fn prune(dir: &std::path::Path, keep: usize) -> std::io::Result<()> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|f| {
+            let meta = f.metadata().ok().filter(|m| m.is_file())?;
+            Some((meta.modified().ok()?, f.path()))
+        })
+        .collect();
+    if files.len() > keep {
+        files.sort();
+        for (_, path) in &files[..files.len() - keep] {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 impl ImageLoader {
@@ -222,25 +251,55 @@ impl ImageLoader {
     }
 }
 
-/// Loads requested URLs, at most 3 at a time, and hands results to `sink`.
+/// Covers waiting to load. More than a screen shows, so when a quick scroll asks for more, the
+/// oldest have already left the screen.
+const WAITING: usize = 24;
+
+/// Loads requested URLs, at most 3 at a time, and hands results to `sink`. When too many wait,
+/// the oldest are passed over so what's on screen now isn't held up.
 pub fn spawn_image_loader(
     loader: Arc<ImageLoader>,
     mut requests: UnboundedReceiver<String>,
     sink: ImageSink,
 ) {
+    let dir = loader.dir.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = prune(&dir, KEEP_FILES) {
+            tracing::warn!("clearing old covers failed: {e}");
+        }
+    });
     let limit = Arc::new(Semaphore::new(3));
     tokio::spawn(async move {
-        while let Some(url) = requests.recv().await {
-            let (loader, sink, limit) = (loader.clone(), sink.clone(), limit.clone());
-            tokio::spawn(async move {
-                let Ok(_permit) = limit.acquire_owned().await else {
-                    return;
-                };
-                let result = loader.load(&url).await;
-                if let Err(e) = &result {
-                    tracing::warn!("cover {url} failed: {e:#}");
+        let mut waiting = std::collections::VecDeque::new();
+        loop {
+            let permit = tokio::select! {
+                biased;
+                request = requests.recv() => {
+                    let Some(url) = request else { return };
+                    waiting.push_back(url);
+                    if waiting.len() > WAITING
+                        && let Some(old) = waiting.pop_front()
+                    {
+                        sink(old, Loaded::Skipped);
+                    }
+                    continue;
                 }
-                sink(url, result.ok());
+                permit = limit.clone().acquire_owned(), if !waiting.is_empty() => permit,
+            };
+            let (Ok(permit), Some(url)) = (permit, waiting.pop_front()) else {
+                return;
+            };
+            let (loader, sink) = (loader.clone(), sink.clone());
+            tokio::spawn(async move {
+                let _permit = permit;
+                let loaded = match loader.load(&url).await {
+                    Ok(image) => Loaded::Image(image),
+                    Err(e) => {
+                        tracing::warn!("cover {url} failed: {e:#}");
+                        Loaded::Failed
+                    }
+                };
+                sink(url, loaded);
             });
         }
     });
@@ -251,6 +310,26 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn the_oldest_downloaded_covers_are_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
+        for i in 0..5 {
+            let file = std::fs::File::create(dir.path().join(format!("c{i}"))).unwrap();
+            file.set_modified(start + std::time::Duration::from_secs(i))
+                .unwrap();
+        }
+        super::prune(dir.path(), 5).unwrap();
+        assert!(dir.path().join("c0").exists());
+        super::prune(dir.path(), 2).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["c3", "c4"]);
+    }
 
     #[test]
     fn covers_are_small_unless_asked_for_large() {

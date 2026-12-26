@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use slint::ComponentHandle;
-use ziggy_player::app::{Input, UiAction, VoiceUpdate};
+use ziggy_player::app::{Input, UiAction, UpdateNews, VoiceUpdate};
 use ziggy_player::config::Config;
 use ziggy_player::model::Section;
 use ziggy_player::{AppWindow, runtime, ui_bridge};
@@ -45,6 +45,20 @@ fn shots() -> Vec<Shot> {
         shot("albums", vec![UiAction::ShowSection(Section::Albums)]),
         shot("home", vec![UiAction::ShowSection(Section::Home)]),
         shot("settings", vec![UiAction::ShowSection(Section::Settings)]),
+        Shot {
+            name: "update",
+            inputs: vec![
+                Input::Ui(UiAction::ShowSection(Section::Albums)),
+                Input::Update(UpdateNews::Available("0.4.0".into())),
+            ],
+        },
+        shot(
+            "update-settings",
+            vec![
+                UiAction::UpdateLater,
+                UiAction::ShowSection(Section::Settings),
+            ],
+        ),
         // Last, because the player keeps listening until a reply comes, and none does here.
         Shot {
             name: "voice",
@@ -116,6 +130,13 @@ fn main() -> anyhow::Result<()> {
                         let _ = inputs.send(input.clone());
                     }
                     step.set(i + 1);
+                    // Covers are loaded when they're drawn, and a hidden window doesn't draw.
+                    let weak = weak.clone();
+                    slint::Timer::single_shot(Duration::from_millis(700), move || {
+                        if let Some(window) = weak.upgrade() {
+                            let _ = window.window().take_snapshot();
+                        }
+                    });
                 }
                 None => {
                     t.stop();

@@ -250,6 +250,7 @@ pub fn parse_track_didl(
         duration_ms,
         album_uri: None,
         artist_uri: None,
+        position: None,
     })
 }
 

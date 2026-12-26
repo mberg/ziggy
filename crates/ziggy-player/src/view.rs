@@ -581,6 +581,20 @@ pub struct SettingsView {
     pub wifi: String,
     /// No Wi-Fi, or a signal weak enough to drop out.
     pub wifi_weak: bool,
+    /// Wi-Fi networks can be listed and joined here.
+    pub wifi_picker: bool,
+    pub wifi_searching: bool,
+    /// A network is being joined, so another can't be picked.
+    pub wifi_joining: bool,
+    /// Networks found by the last search; `address` is the key.
+    pub wifi_networks: Vec<SpeakerRowView>,
+    /// A line under the networks: how the last search or join went.
+    pub wifi_message: String,
+    /// A newer version that can be installed; empty when there's none.
+    pub update_version: String,
+    /// How the last try at updating went, or what updating does.
+    pub update_message: String,
+    pub updating: bool,
     /// Turn off was confirmed.
     pub powering_off: bool,
     /// AirPlay can run here, so Settings offers it.
@@ -611,6 +625,14 @@ pub struct PickerView {
 pub struct TextEntryView {
     pub title: String,
     pub text: String,
+    /// What an empty field says.
+    pub placeholder: String,
+    /// A line under the field: why it's being asked again.
+    pub note: String,
+    /// "Show" or "Hide" for a password that can be shown; empty for no button.
+    pub show_label: String,
+    /// The button that finishes: "Save", or "Join" for a Wi-Fi password.
+    pub save_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -699,6 +721,8 @@ pub struct View {
     /// Recent songs from this device's history, newest first, while Songs is picked.
     pub recent_song_rows: Vec<RecentSongView>,
     pub settings: SettingsView,
+    /// The version the update question offers; None while there's nothing to ask.
+    pub update_question: Option<String>,
 }
 
 pub fn fmt_ms(ms: u32) -> String {
@@ -796,12 +820,39 @@ pub fn build(state: &AppState) -> View {
                 TextPurpose::BooksServer => "Audiobookshelf server".into(),
                 TextPurpose::BooksUsername => "Audiobookshelf username".into(),
                 TextPurpose::BooksPassword { username } => format!("Password for {username}"),
+                TextPurpose::WifiPassword { network, .. } => format!("Wi-Fi password for {network}"),
             },
             // Passwords show as dots.
             text: match entry.purpose {
-                TextPurpose::BooksPassword { .. } => "•".repeat(entry.text.chars().count()),
+                TextPurpose::BooksPassword { .. }
+                | TextPurpose::WifiPassword { shown: false, .. } => {
+                    "•".repeat(entry.text.chars().count())
+                }
                 _ => entry.text.clone(),
             },
+            placeholder: match entry.purpose {
+                TextPurpose::NewPlaylist { .. } | TextPurpose::Rename { .. } => "Playlist name",
+                TextPurpose::DeviceName => "Device name",
+                TextPurpose::BooksServer => "Server address",
+                TextPurpose::BooksUsername => "Username",
+                TextPurpose::BooksPassword { .. } | TextPurpose::WifiPassword { .. } => "Password",
+            }
+            .into(),
+            note: match &entry.purpose {
+                TextPurpose::WifiPassword { problem, .. } => problem.clone(),
+                _ => String::new(),
+            },
+            show_label: match entry.purpose {
+                TextPurpose::WifiPassword { shown: true, .. } => "Hide",
+                TextPurpose::WifiPassword { shown: false, .. } => "Show",
+                _ => "",
+            }
+            .into(),
+            save_label: match entry.purpose {
+                TextPurpose::WifiPassword { .. } => "Join",
+                _ => "Save",
+            }
+            .into(),
         }),
         confirm_delete: state.confirm_delete.as_ref().map(|uri| {
             find_collection(state, uri)
@@ -844,7 +895,31 @@ pub fn build(state: &AppState) -> View {
             Vec::new()
         },
         settings: settings(state),
+        update_question: update_question(state),
     }
+}
+
+/// The update question waits while something else needs the screen: typing, another question, a
+/// voice request, a restart, or falling asleep to music.
+fn update_question(state: &AppState) -> Option<String> {
+    let d = &state.device;
+    let busy = state.keyboard_open
+        || state.text_entry.is_some()
+        || state.picker.is_some()
+        || state.confirm_delete.is_some()
+        || state.editing.is_some()
+        || state.voice.phase != crate::app::VoicePhase::Idle
+        || state.sleep_ends_ms.is_some()
+        || state.pairing_needed
+        || state.auth_needed
+        || d.powering_off
+        || d.restarting
+        || d.reconnecting
+        || d.wifi_picker.joining.is_some();
+    d.update
+        .available
+        .clone()
+        .filter(|_| d.update.asking && !busy)
 }
 
 fn settings(state: &AppState) -> SettingsView {
@@ -875,6 +950,8 @@ fn settings(state: &AppState) -> SettingsView {
         "Reconnecting to the Wi-Fi and Spotify…".to_string()
     } else if d.restarting {
         "Saved. Restarting the player…".to_string()
+    } else if d.wifi_picker.restart_after {
+        "Saved. The player restarts once it's done with the Wi-Fi.".to_string()
     } else if let Some(name) = &d.failed {
         format!("Couldn't connect to {name}. Check it's on and ready to pair.")
     } else if d.scanning || d.sonos_scanning {
@@ -954,6 +1031,31 @@ fn settings(state: &AppState) -> SettingsView {
                 signal,
             }) => format!("Wi-Fi {network} · {band} · {signal}%"),
         },
+        wifi_picker: d.wifi_picker.available,
+        wifi_searching: d.wifi_picker.searching,
+        wifi_joining: d.wifi_picker.joining.is_some(),
+        wifi_networks: d
+            .wifi_picker
+            .networks
+            .iter()
+            .map(|n| SpeakerRowView {
+                address: n.key(),
+                name: n.name.clone(),
+                status: wifi_status(n, d.wifi_picker.joining.as_deref()),
+            })
+            .collect(),
+        wifi_message: d.wifi_picker.message.clone().unwrap_or_default(),
+        update_version: d.update.available.clone().unwrap_or_default(),
+        update_message: if d.update.failed {
+            "The update didn't install, so nothing has changed. Check the Wi-Fi and try again."
+                .into()
+        } else if d.update.available.is_some() && d.update.available == d.update.didnt_start {
+            "This version didn't start on this player, so the one from before was put back. You can try again."
+                .into()
+        } else {
+            "Updating takes a few minutes. Music stops while Ziggy restarts.".into()
+        },
+        updating: d.update.installing,
         powering_off: d.powering_off,
         airplay_available: state.airplay.available,
         airplay_enabled: state.airplay.enabled,
@@ -967,6 +1069,24 @@ fn settings(state: &AppState) -> SettingsView {
             Some(crate::app::WifiStatus::Connected { signal, .. }) => *signal < WEAK_WIFI,
         },
     }
+}
+
+/// The right-hand side of a network's row: "In use", or what joining takes and its signal.
+fn wifi_status(network: &crate::app::WifiNetwork, joining: Option<&str>) -> String {
+    use crate::app::WifiSecurity;
+    if joining == Some(network.key().as_str()) {
+        return "Joining…".into();
+    }
+    if network.in_use {
+        return "In use".into();
+    }
+    let kind = match network.security {
+        WifiSecurity::Unsupported => "Can't join · ",
+        _ if network.saved => "Saved · ",
+        WifiSecurity::Open => "No password · ",
+        WifiSecurity::Wpa | WifiSecurity::Wpa3 => "",
+    };
+    format!("{kind}{}%", network.signal)
 }
 
 /// Playlists the signed-in account owns, which are the only ones it can change.

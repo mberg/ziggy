@@ -4,7 +4,6 @@
 //! (asked for with `x-return-tokens: true`). Refresh tokens rotate on every refresh, so
 //! each new one is saved straight away.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -111,13 +110,13 @@ pub async fn login(url: &str, username: &str, password: &str) -> Result<AbsAuth,
 }
 
 pub fn save_auth(path: &Path, auth: &AbsAuth) -> std::io::Result<()> {
-    std::fs::write(path, serde_json::to_vec_pretty(auth)?)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    crate::files::replace(path, &serde_json::to_vec_pretty(auth)?)
 }
 
 pub struct AbsClient {
     http: reqwest::Client,
     auth: Mutex<AbsAuth>,
+    refreshing: tokio::sync::Mutex<()>,
     file: PathBuf,
 }
 
@@ -126,6 +125,7 @@ impl AbsClient {
         Self {
             http: http(),
             auth: Mutex::new(auth),
+            refreshing: Default::default(),
             file,
         }
     }
@@ -143,10 +143,16 @@ impl AbsClient {
         self.auth.lock().unwrap().url.clone()
     }
 
-    /// Swaps in new tokens, saving the rotated refresh token.
-    async fn refresh(&self) -> Result<(), AbsError> {
+    /// Swaps in new tokens, saving the rotated refresh token. `used` is the token that was
+    /// refused: the server takes each refresh token once, so when several requests are refused
+    /// together, the first refreshes and the rest use what it got.
+    async fn refresh(&self, used: &str) -> Result<(), AbsError> {
+        let _refreshing = self.refreshing.lock().await;
         let (url, refresh) = {
             let auth = self.auth.lock().unwrap();
+            if auth.access_token != used {
+                return Ok(());
+            }
             (auth.url.clone(), auth.refresh_token.clone())
         };
         let response = self
@@ -155,6 +161,9 @@ impl AbsClient {
             .header("x-refresh-token", refresh)
             .send()
             .await?;
+        if response.status().is_server_error() {
+            return Err(AbsError::Other(format!("HTTP {}", response.status())));
+        }
         if !response.status().is_success() {
             return Err(AbsError::SignedOut);
         }
@@ -188,14 +197,14 @@ impl AbsClient {
             let mut request = self
                 .http
                 .request(method.clone(), format!("{url}{path}"))
-                .bearer_auth(token);
+                .bearer_auth(&token);
             if let Some(body) = body {
                 request = request.json(body);
             }
             let response = request.send().await?;
             if response.status().as_u16() == 401 && !refreshed {
                 refreshed = true;
-                self.refresh().await?;
+                self.refresh(&token).await?;
                 continue;
             }
             return Ok(response);
@@ -301,6 +310,68 @@ mod tests {
             "http://nas.local:13378"
         );
         assert_eq!(normalize_url("https://books.home"), "https://books.home");
+    }
+
+    /// A server that takes the refresh token "r1" once, for the access token "a2".
+    async fn one_refresh_server() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut refreshed = false;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request).to_lowercase();
+                let (status, body) = if request.starts_with("post /auth/refresh") {
+                    let first = !std::mem::replace(&mut refreshed, true);
+                    if first && request.contains("x-refresh-token: r1") {
+                        (200, r#"{"user":{"accessToken":"a2","refreshToken":"r2"}}"#)
+                    } else {
+                        (401, "{}")
+                    }
+                } else if request.contains("authorization: bearer a2") {
+                    (200, r#"{"ok":true}"#)
+                } else {
+                    (401, "{}")
+                };
+                let answer = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn requests_refused_together_share_one_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(AUTH_FILE);
+        let auth = AbsAuth {
+            url: one_refresh_server().await,
+            username: "sam".into(),
+            access_token: "a1".into(),
+            refresh_token: "r1".into(),
+        };
+        let client = AbsClient::new(auth, file.clone());
+        let (a, b, c) = tokio::join!(
+            client.get_json("/one"),
+            client.get_json("/two"),
+            client.get_json("/three")
+        );
+        for answer in [a, b, c] {
+            assert_eq!(answer.unwrap().unwrap()["ok"], true);
+        }
+        let saved: AbsAuth = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved.refresh_token, "r2");
     }
 
     /// Against a real server: `ABS_URL=http://127.0.0.1:13378 ABS_USER=sam ABS_PASS=… cargo test -- --ignored live_abs`.

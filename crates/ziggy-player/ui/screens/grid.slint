@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { TileData, LoadState } from "../types.slint";
-import { Tile } from "../components/tile.slint";
+import { TileGrid } from "../components/tile_grid.slint";
 import { StateMessage } from "../components/state_message.slint";
 import { CollectionList } from "../components/collection_list.slint";
 import { IconButton } from "../components/icon_button.slint";
@@ -26,12 +26,8 @@ export component GridScreen inherits Rectangle {
     in property <bool> can-find;
     callback find();
     callback play-recent(int);
-    property <int> columns: 4;
     property <length> pad: 16px;
     property <length> header: 56px;
-    property <length> tile-w: (root.width - 2 * root.pad) / root.columns;
-    property <length> art: root.tile-w - 12px;
-    property <length> tile-h: root.art + 72px;
     background: Theme.backdrop;
     title-text := Text {
         x: root.pad;
@@ -112,21 +108,13 @@ export component GridScreen inherits Rectangle {
         items: root.tiles;
         open(uri) => { root.open(uri); }
     }
-    if !root.list-view && !(root.recent-chips && root.recent-songs): Flickable {
+    if !root.list-view && !(root.recent-chips && root.recent-songs): TileGrid {
         x: 0;
         y: root.header;
         width: root.width;
         height: root.height - root.header;
-        content-height: Math.ceil(root.tiles.length / root.columns) * root.tile-h + root.pad;
-        for tile[i] in root.tiles: Tile {
-            x: root.pad + Math.mod(i, root.columns) * root.tile-w;
-            y: Math.floor(i / root.columns) * root.tile-h;
-            width: root.tile-w;
-            height: root.tile-h;
-            art-size: root.art;
-            data: tile;
-            clicked => { root.open(tile.uri); }
-        }
+        tiles: root.tiles;
+        open(uri) => { root.open(uri); }
     }
     if root.state != LoadState.ready && !(root.recent-chips && root.recent-songs): StateMessage {
         x: 0;

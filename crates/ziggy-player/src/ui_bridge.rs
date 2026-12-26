@@ -1,14 +1,16 @@
 //! Glue between the runtime (any thread) and the Slint window (UI thread).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Instant;
 
-use image::RgbaImage;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app::{AppState, DisplayMode, Input, UiAction};
+use crate::covers::{CoverModel, CoverRow, Covers};
+use crate::images::Loaded;
 use crate::model::Section;
 use crate::view::{
     self, HomeIcon, LoadStatus, RowKind, ScreenView, SearchRowView, TileView, TrackRowView,
@@ -18,77 +20,23 @@ use crate::{
     SpeakerRowData, Theme, TileData, TrackData,
 };
 
-/// Covers kept in memory, besides those on screen. At 160 px each is about 100 KB.
-const IMAGE_CACHE_LIMIT: usize = 48;
-
-struct Images {
-    ready: HashMap<String, Image>,
-    order: VecDeque<String>,
-    requested: HashSet<String>,
-    /// URLs the current render asked for, so the screen shows them. These are never
-    /// evicted: evicting a cover on screen makes the next render request it again, which
-    /// loops forever once a screen shows more covers than the cache holds.
-    live: HashSet<String>,
-    requests: UnboundedSender<String>,
-}
-
-/// Removes and returns the oldest URLs until `order` fits in `limit`, skipping live ones.
-/// When everything left is live the cache stays over the limit: evicting a cover on screen
-/// would only make the next render request it again.
-fn evict(order: &mut VecDeque<String>, live: &HashSet<String>, limit: usize) -> Vec<String> {
-    let mut evicted = Vec::new();
-    let mut i = 0;
-    while order.len() > limit && i < order.len() {
-        if live.contains(&order[i]) {
-            i += 1;
-        } else {
-            evicted.extend(order.remove(i));
-        }
-    }
-    evicted
-}
-
-impl Images {
-    /// Starts a render: covers are live again only if this render asks for them.
-    fn begin_render(&mut self) {
-        self.live.clear();
-    }
-
-    fn get(&mut self, url: &Option<String>) -> Option<Image> {
-        let url = url.as_ref()?;
-        self.live.insert(url.clone());
-        if let Some(image) = self.ready.get(url) {
-            return Some(image.clone());
-        }
-        if self.requested.insert(url.clone()) {
-            let _ = self.requests.send(url.clone());
-        }
-        None
-    }
-
-    fn insert(&mut self, url: String, image: Image) {
-        self.ready.insert(url.clone(), image);
-        self.order.push_back(url);
-        for old in evict(&mut self.order, &self.live, IMAGE_CACHE_LIMIT) {
-            self.ready.remove(&old);
-            self.requested.remove(&old);
-        }
-    }
-}
-
 struct Bridge {
     window: slint::Weak<AppWindow>,
-    images: Images,
-    tiles: Rc<VecModel<TileData>>,
+    covers: Rc<RefCell<Covers>>,
+    tiles: Rc<CoverModel<TileView>>,
     tracks: Rc<VecModel<TrackData>>,
-    search_rows: Rc<VecModel<SearchRowData>>,
-    artist_albums: Rc<VecModel<TileData>>,
-    picker_playlists: Rc<VecModel<TileData>>,
-    recent_songs: Rc<VecModel<TileData>>,
-    books_rows: Rc<VecModel<SearchRowData>>,
+    search_rows: Rc<CoverModel<SearchRowView>>,
+    artist_albums: Rc<CoverModel<TileView>>,
+    picker_playlists: Rc<CoverModel<TileView>>,
+    recent_songs: Rc<CoverModel<TileView>>,
+    books_rows: Rc<CoverModel<SearchRowView>>,
     home_pages: Rc<VecModel<slint::SharedString>>,
     home_tiles: Rc<VecModel<HomeTileData>>,
     home_scenes: Rc<VecModel<HomeSceneData>>,
+    book_chapters: Rc<VecModel<ChapterData>>,
+    speakers: Rc<VecModel<SpeakerRowData>>,
+    sonos_rooms: Rc<VecModel<SpeakerRowData>>,
+    wifi_networks: Rc<VecModel<SpeakerRowData>>,
     last: Option<AppState>,
 }
 
@@ -102,15 +50,17 @@ fn with_bridge<R>(f: impl FnOnce(&mut Bridge) -> R) -> Option<R> {
 
 /// Call once on the UI thread before `window.run()`.
 pub fn install(window: &AppWindow, image_requests: UnboundedSender<String>) {
-    let tiles = Rc::new(VecModel::<TileData>::default());
+    window.set_app_version(env!("CARGO_PKG_VERSION").into());
+    let covers = Rc::new(RefCell::new(Covers::new(image_requests)));
+    let tiles = CoverModel::new(covers.clone());
     let tracks = Rc::new(VecModel::<TrackData>::default());
     window.set_tiles(ModelRc::from(tiles.clone()));
     window.set_detail_tracks(ModelRc::from(tracks.clone()));
-    let search_rows = Rc::new(VecModel::<SearchRowData>::default());
-    let artist_albums = Rc::new(VecModel::<TileData>::default());
+    let search_rows = CoverModel::new(covers.clone());
+    let artist_albums = CoverModel::new(covers.clone());
     window.set_search_rows(ModelRc::from(search_rows.clone()));
     window.set_artist_albums(ModelRc::from(artist_albums.clone()));
-    let books_rows = Rc::new(VecModel::<SearchRowData>::default());
+    let books_rows = CoverModel::new(covers.clone());
     window.set_books_rows(ModelRc::from(books_rows.clone()));
     let home_pages = Rc::new(VecModel::<slint::SharedString>::default());
     window.set_home_pages(ModelRc::from(home_pages.clone()));
@@ -118,19 +68,21 @@ pub fn install(window: &AppWindow, image_requests: UnboundedSender<String>) {
     window.set_home_tiles(ModelRc::from(home_tiles.clone()));
     let home_scenes = Rc::new(VecModel::<HomeSceneData>::default());
     window.set_home_scenes(ModelRc::from(home_scenes.clone()));
-    let recent_songs = Rc::new(VecModel::<TileData>::default());
+    let recent_songs = CoverModel::new(covers.clone());
     window.set_recent_song_rows(ModelRc::from(recent_songs.clone()));
-    let picker_playlists = Rc::new(VecModel::<TileData>::default());
+    let picker_playlists = CoverModel::new(covers.clone());
     window.set_picker_playlists(ModelRc::from(picker_playlists.clone()));
+    let book_chapters = Rc::new(VecModel::<ChapterData>::default());
+    window.set_book_chapters(ModelRc::from(book_chapters.clone()));
+    let speakers = Rc::new(VecModel::<SpeakerRowData>::default());
+    window.set_speakers(ModelRc::from(speakers.clone()));
+    let sonos_rooms = Rc::new(VecModel::<SpeakerRowData>::default());
+    window.set_sonos_rooms(ModelRc::from(sonos_rooms.clone()));
+    let wifi_networks = Rc::new(VecModel::<SpeakerRowData>::default());
+    window.set_wifi_networks(ModelRc::from(wifi_networks.clone()));
     let bridge = Bridge {
         window: window.as_weak(),
-        images: Images {
-            ready: HashMap::new(),
-            order: VecDeque::new(),
-            requested: HashSet::new(),
-            live: HashSet::new(),
-            requests: image_requests,
-        },
+        covers,
         tiles,
         tracks,
         search_rows,
@@ -141,19 +93,38 @@ pub fn install(window: &AppWindow, image_requests: UnboundedSender<String>) {
         home_pages,
         home_tiles,
         home_scenes,
+        book_chapters,
+        speakers,
+        sonos_rooms,
+        wifi_networks,
         last: None,
     };
     BRIDGE.with(|cell| *cell.borrow_mut() = Some(bridge));
 }
 
+/// The newest state not yet on screen. When the screen falls behind, states in between are
+/// passed over instead of queueing up.
+static NEWEST: Mutex<Option<AppState>> = Mutex::new(None);
+
 /// Called from the runtime thread with each new state.
 pub fn publish(state: AppState) {
-    let _ = slint::invoke_from_event_loop(move || {
+    let waiting = NEWEST.lock().unwrap().replace(state).is_some();
+    if waiting {
+        return;
+    }
+    let sent = slint::invoke_from_event_loop(|| {
+        let Some(state) = NEWEST.lock().unwrap().take() else {
+            return;
+        };
         with_bridge(|b| {
             b.last = Some(state);
             b.render();
         });
     });
+    if sent.is_err() {
+        // The app is closing, and nothing will take it.
+        NEWEST.lock().unwrap().take();
+    }
 }
 
 /// The big copy of a cover, for Now Playing and a book's page.
@@ -161,15 +132,29 @@ fn large(url: &Option<String>) -> Option<String> {
     url.as_ref().map(|u| format!("{}{u}", crate::images::LARGE))
 }
 
-/// Called from the image loader with a decoded cover.
-pub fn deliver_image(url: String, image: Option<RgbaImage>) {
-    let Some(image) = image else { return };
-    let (width, height) = image.dimensions();
-    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(image.as_raw(), width, height);
+/// Called from the image loader with each cover it was asked for.
+pub fn deliver_image(url: String, loaded: Loaded) {
+    let buffer = match loaded {
+        Loaded::Image(image) => {
+            let (width, height) = image.dimensions();
+            Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                image.as_raw(),
+                width,
+                height,
+            ))
+        }
+        Loaded::Failed => None,
+        Loaded::Skipped => {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_bridge(|b| b.cover_skipped(&url));
+            });
+            return;
+        }
+    };
     let _ = slint::invoke_from_event_loop(move || {
-        with_bridge(|b| {
-            b.images.insert(url, Image::from_rgba8(buffer));
-            b.render();
+        with_bridge(|b| match buffer {
+            Some(buffer) => b.cover_arrived(url, Image::from_rgba8(buffer)),
+            None => b.covers.borrow_mut().fail(url, Instant::now()),
         });
     });
 }
@@ -273,6 +258,16 @@ pub fn wire_callbacks(window: &AppWindow, inputs: UnboundedSender<Input>) {
     let s = send.clone();
     window.on_reconnect(move || s(UiAction::Reconnect));
     let s = send.clone();
+    window.on_find_wifi(move || s(UiAction::FindWifi));
+    let s = send.clone();
+    window.on_install_update(move || s(UiAction::InstallUpdate));
+    let s = send.clone();
+    window.on_update_later(move || s(UiAction::UpdateLater));
+    let s = send.clone();
+    window.on_pick_wifi(move |name| s(UiAction::PickWifi(name.to_string())));
+    let s = send.clone();
+    window.on_toggle_name_shown(move || s(UiAction::ToggleTextShown));
+    let s = send.clone();
     window.on_connect_speaker(move |address| s(UiAction::ConnectSpeaker(address.to_string())));
     let s = send.clone();
     window.on_choose_sonos(move |uuid| s(UiAction::ChooseSonos(uuid.to_string())));
@@ -372,6 +367,34 @@ pub fn wire_callbacks(window: &AppWindow, inputs: UnboundedSender<Input>) {
 }
 
 impl Bridge {
+    fn cover_arrived(&mut self, url: String, image: Image) {
+        let single = self.covers.borrow_mut().insert(url.clone(), image);
+        self.redraw_cover(&url);
+        if single {
+            self.render();
+        }
+    }
+
+    /// If its row is on screen after all, redrawing it asks for the cover again.
+    fn cover_skipped(&mut self, url: &str) {
+        self.covers.borrow_mut().skipped(url);
+        self.redraw_cover(url);
+    }
+
+    fn redraw_cover(&self, url: &str) {
+        for tiles in [
+            &self.tiles,
+            &self.artist_albums,
+            &self.picker_playlists,
+            &self.recent_songs,
+        ] {
+            tiles.redraw_cover(url);
+        }
+        for rows in [&self.search_rows, &self.books_rows] {
+            rows.redraw_cover(url);
+        }
+    }
+
     fn render(&mut self) {
         let Some(state) = self.last.as_ref() else {
             return;
@@ -380,7 +403,22 @@ impl Bridge {
             return;
         };
         let v = view::build(state);
-        self.images.begin_render();
+        let shown = |url: &str| {
+            [
+                &self.tiles,
+                &self.artist_albums,
+                &self.picker_playlists,
+                &self.recent_songs,
+            ]
+            .iter()
+            .any(|m| m.has_cover(url))
+                || [&self.search_rows, &self.books_rows]
+                    .iter()
+                    .any(|m| m.has_cover(url))
+        };
+        self.covers.borrow_mut().retry(Instant::now(), shown);
+        self.covers.borrow_mut().begin_render();
+        let single = |url: &Option<String>| self.covers.borrow_mut().single(url);
 
         w.set_screen(match v.screen {
             ScreenView::Grid => ScreenKind::Grid,
@@ -395,17 +433,12 @@ impl Bridge {
         });
         w.set_section(v.section.index());
         w.set_grid_title(v.grid_title.as_str().into());
-        let tiles: Vec<TileData> = v
-            .grid
-            .iter()
-            .map(|t| tile_data(&mut self.images, t))
-            .collect();
-        sync(&self.tiles, tiles);
+        self.tiles.sync(v.grid);
         w.set_grid_state(load_state(v.grid_status));
         w.set_grid_empty_text(v.grid_empty_text.as_str().into());
 
         if let Some(detail) = &v.detail {
-            w.set_detail(tile_data(&mut self.images, &detail.header));
+            w.set_detail(detail.header.data(single(&detail.header.image_url)));
             sync(&self.tracks, detail.tracks.iter().map(track_data).collect());
             w.set_detail_state(load_state(detail.status));
             w.set_detail_editable(detail.editable);
@@ -417,7 +450,7 @@ impl Bridge {
             w.set_detail_artist_link(detail.artist_link);
         }
 
-        let art = self.images.get(&large(&v.now.image_url));
+        let art = single(&large(&v.now.image_url));
         w.set_mini_visible(v.mini_visible);
         w.set_track_title(v.now.title.as_str().into());
         w.set_track_artists(v.now.artists.as_str().into());
@@ -497,16 +530,10 @@ impl Bridge {
             w.set_home_bar_on(bar.on);
         }
         if v.screen == ScreenView::Books {
-            let rows = v
-                .books
-                .rows
-                .iter()
-                .map(|r| search_row_data(&mut self.images, r))
-                .collect();
-            sync(&self.books_rows, rows);
+            self.books_rows.sync(v.books.rows);
         }
         if let Some(book) = &v.book {
-            let cover = self.images.get(&large(&book.cover_url));
+            let cover = single(&large(&book.cover_url));
             w.set_book_title(book.title.as_str().into());
             w.set_book_author(book.author.as_str().into());
             w.set_book_narrator(book.narrator.as_str().into());
@@ -522,7 +549,7 @@ impl Bridge {
                     start: start.as_str().into(),
                 })
                 .collect();
-            w.set_book_chapters(ModelRc::new(VecModel::from(chapters)));
+            sync(&self.book_chapters, chapters);
         }
         let s = &v.settings;
         w.set_books_url(s.books_url.as_str().into());
@@ -539,36 +566,30 @@ impl Bridge {
                 .recent_song_rows
                 .iter()
                 .enumerate()
-                .map(|(i, r)| {
-                    let image = self.images.get(&r.image_url);
-                    TileData {
-                        // The index into history, for PlayRecentSong.
-                        uri: i.to_string().into(),
-                        title: r.title.as_str().into(),
-                        subtitle: format!("{} · {}", r.artists, played_ago(r.played_at, now))
-                            .into(),
-                        has_image: image.is_some(),
-                        image: image.unwrap_or_default(),
-                    }
+                .map(|(i, r)| TileView {
+                    // The index into history, for PlayRecentSong.
+                    uri: i.to_string(),
+                    title: r.title.clone(),
+                    subtitle: format!("{} · {}", r.artists, played_ago(r.played_at, now)),
+                    image_url: r.image_url.clone(),
                 })
                 .collect();
-            sync(&self.recent_songs, rows);
+            self.recent_songs.sync(rows);
         }
         w.global::<Theme>().set_scheme(v.theme as i32);
         w.set_picker_open(v.picker.is_some());
         if let Some(picker) = &v.picker {
-            let rows = picker
-                .playlists
-                .iter()
-                .map(|t| tile_data(&mut self.images, t))
-                .collect();
-            sync(&self.picker_playlists, rows);
+            self.picker_playlists.sync(picker.playlists.clone());
             w.set_picker_album(picker.album.as_deref().unwrap_or_default().into());
         }
         w.set_name_open(v.text_entry.is_some());
         if let Some(entry) = &v.text_entry {
             w.set_name_title(entry.title.as_str().into());
             w.set_name_text(entry.text.as_str().into());
+            w.set_name_placeholder(entry.placeholder.as_str().into());
+            w.set_name_note(entry.note.as_str().into());
+            w.set_name_show_label(entry.show_label.as_str().into());
+            w.set_name_save_label(entry.save_label.as_str().into());
         }
         w.set_confirm_delete(
             v.confirm_delete
@@ -588,22 +609,11 @@ impl Bridge {
         w.set_search_note(v.search.note.as_str().into());
         w.set_search_filter(v.search.filter.index());
         if v.screen == ScreenView::Search {
-            let rows = v
-                .search
-                .rows
-                .iter()
-                .map(|r| search_row_data(&mut self.images, r))
-                .collect();
-            sync(&self.search_rows, rows);
+            self.search_rows.sync(v.search.rows);
         }
         if let Some(artist) = v.artist.as_ref().filter(|_| v.screen == ScreenView::Artist) {
-            w.set_artist(tile_data(&mut self.images, &artist.header));
-            let albums = artist
-                .albums
-                .iter()
-                .map(|t| tile_data(&mut self.images, t))
-                .collect();
-            sync(&self.artist_albums, albums);
+            w.set_artist(artist.header.data(single(&artist.header.image_url)));
+            self.artist_albums.sync(artist.albums.clone());
             w.set_artist_state(load_state(artist.status));
             w.set_artist_followed(artist.followed);
             w.set_artist_back_label(artist.back_label.as_str().into());
@@ -625,7 +635,25 @@ impl Bridge {
         w.set_temperature_hot(s.temperature_hot);
         w.set_wifi(s.wifi.as_str().into());
         w.set_wifi_weak(s.wifi_weak);
+        w.set_wifi_picker(s.wifi_picker);
+        w.set_wifi_searching(s.wifi_searching);
+        w.set_wifi_joining(s.wifi_joining);
+        w.set_wifi_message(s.wifi_message.as_str().into());
+        let networks: Vec<SpeakerRowData> = s
+            .wifi_networks
+            .iter()
+            .map(|r| SpeakerRowData {
+                address: r.address.as_str().into(),
+                name: r.name.as_str().into(),
+                status: r.status.as_str().into(),
+            })
+            .collect();
+        sync(&self.wifi_networks, networks);
         w.set_powering_off(s.powering_off);
+        w.set_update_version(s.update_version.as_str().into());
+        w.set_update_message(s.update_message.as_str().into());
+        w.set_updating(s.updating);
+        w.set_update_question(v.update_question.as_deref().unwrap_or_default().into());
         let speakers: Vec<SpeakerRowData> = s
             .speakers
             .iter()
@@ -635,7 +663,7 @@ impl Bridge {
                 status: r.status.as_str().into(),
             })
             .collect();
-        w.set_speakers(ModelRc::new(VecModel::from(speakers)));
+        sync(&self.speakers, speakers);
         w.set_on_sonos(s.on_sonos);
         let rooms: Vec<SpeakerRowData> = s
             .sonos_rooms
@@ -646,11 +674,10 @@ impl Bridge {
                 status: r.status.as_str().into(),
             })
             .collect();
-        w.set_sonos_rooms(ModelRc::new(VecModel::from(rooms)));
+        sync(&self.sonos_rooms, rooms);
     }
 }
 
-/// Every image URL the view shows: grid tiles, the detail header and the now-playing art.
 /// "just now", "12 min ago", "3 h ago", "Yesterday", or a date like "Oct 2".
 fn played_ago(played_at: i64, now: chrono::DateTime<chrono::Local>) -> String {
     use chrono::TimeZone;
@@ -671,33 +698,47 @@ fn played_ago(played_at: i64, now: chrono::DateTime<chrono::Local>) -> String {
     }
 }
 
-fn search_row_data(images: &mut Images, r: &SearchRowView) -> SearchRowData {
-    let image = images.get(&r.image_url);
-    SearchRowData {
-        kind: match r.kind {
-            RowKind::Header => 0,
-            RowKind::Song => 1,
-            RowKind::Album => 2,
-            RowKind::Artist => 3,
-            RowKind::Playlist => 4,
-            RowKind::Book => 5,
-        },
-        title: r.title.as_str().into(),
-        subtitle: r.subtitle.as_str().into(),
-        has_image: image.is_some(),
-        image: image.unwrap_or_default(),
-        uri: r.uri.as_str().into(),
+impl CoverRow for SearchRowView {
+    type Data = SearchRowData;
+
+    fn cover(&self) -> &Option<String> {
+        &self.image_url
+    }
+
+    fn data(&self, image: Option<Image>) -> SearchRowData {
+        SearchRowData {
+            kind: match self.kind {
+                RowKind::Header => 0,
+                RowKind::Song => 1,
+                RowKind::Album => 2,
+                RowKind::Artist => 3,
+                RowKind::Playlist => 4,
+                RowKind::Book => 5,
+            },
+            title: self.title.as_str().into(),
+            subtitle: self.subtitle.as_str().into(),
+            has_image: image.is_some(),
+            image: image.unwrap_or_default(),
+            uri: self.uri.as_str().into(),
+        }
     }
 }
 
-fn tile_data(images: &mut Images, t: &TileView) -> TileData {
-    let image = images.get(&t.image_url);
-    TileData {
-        uri: t.uri.as_str().into(),
-        title: t.title.as_str().into(),
-        subtitle: t.subtitle.as_str().into(),
-        has_image: image.is_some(),
-        image: image.unwrap_or_default(),
+impl CoverRow for TileView {
+    type Data = TileData;
+
+    fn cover(&self) -> &Option<String> {
+        &self.image_url
+    }
+
+    fn data(&self, image: Option<Image>) -> TileData {
+        TileData {
+            uri: self.uri.as_str().into(),
+            title: self.title.as_str().into(),
+            subtitle: self.subtitle.as_str().into(),
+            has_image: image.is_some(),
+            image: image.unwrap_or_default(),
+        }
     }
 }
 
@@ -752,67 +793,5 @@ fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
         if model.row_data(i).as_ref() != Some(&row) {
             model.set_row_data(i, row);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn urls(range: std::ops::Range<usize>) -> Vec<String> {
-        range
-            .map(|i| format!("https://i.scdn.co/image/{i}"))
-            .collect()
-    }
-
-    #[test]
-    fn eviction_drops_oldest_but_skips_live() {
-        let mut order: VecDeque<String> = urls(0..5).into();
-        let live: HashSet<String> = urls(0..2).into_iter().collect();
-        let evicted = evict(&mut order, &live, 3);
-        assert_eq!(evicted, urls(2..4));
-        assert_eq!(Vec::from(order), [urls(0..2), urls(4..5)].concat());
-    }
-
-    #[test]
-    fn eviction_keeps_everything_when_all_live() {
-        let mut order: VecDeque<String> = urls(0..5).into();
-        let live: HashSet<String> = urls(0..5).into_iter().collect();
-        assert!(evict(&mut order, &live, 3).is_empty());
-        assert_eq!(order.len(), 5);
-    }
-
-    // A grid with more covers than the cache holds must not reload covers in a loop.
-    #[test]
-    fn live_covers_over_the_limit_are_not_requested_again() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut images = Images {
-            ready: HashMap::new(),
-            order: VecDeque::new(),
-            requested: HashSet::new(),
-            live: HashSet::new(),
-            requests: tx,
-        };
-        // Any screen, the add-to-playlist sheet included, that shows more covers than
-        // the cache holds: whatever a render asks for is live, with no list to forget.
-        let all = urls(0..IMAGE_CACHE_LIMIT + 1);
-        images.begin_render();
-        for url in &all {
-            assert!(images.get(&Some(url.clone())).is_none());
-        }
-        for url in &all {
-            images.insert(url.clone(), Image::default());
-            // Each delivery re-renders the view.
-            images.begin_render();
-            for u in &all {
-                images.get(&Some(u.clone()));
-            }
-        }
-        let mut sent = 0;
-        while rx.try_recv().is_ok() {
-            sent += 1;
-        }
-        assert_eq!(sent, all.len(), "each cover requested once");
-        assert!(all.iter().all(|u| images.ready.contains_key(u)));
     }
 }

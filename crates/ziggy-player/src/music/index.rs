@@ -309,6 +309,7 @@ impl Index {
             duration_ms: t.duration_ms,
             album_uri: Some(format!("{ALBUM_PREFIX}{}", album.id)),
             artist_uri: Some(format!("{ARTIST_PREFIX}{}", album.artist_id)),
+            position: None,
         })
     }
 
