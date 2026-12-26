@@ -201,6 +201,31 @@ fn ui_clicks() {
             .await;
         assert!(sign_in.get(), "Sign in starts signing in");
 
+        // The update question, over any screen; and the same update in Settings.
+        let updates = Rc::new(Cell::new(0));
+        let u = updates.clone();
+        window.on_install_update(move || u.set(u.get() + 1));
+        let later = Rc::new(Cell::new(0));
+        let l = later.clone();
+        window.on_update_later(move || l.set(l.get() + 1));
+        window.set_screen(ScreenKind::Grid);
+        window.set_update_question("0.4.0".into());
+        for label in ["Later", "Update now"] {
+            visible_by_label(&window, label)
+                .single_click(PointerEventButton::Left)
+                .await;
+        }
+        assert_eq!((later.get(), updates.get()), (1, 1));
+        window.set_update_question("".into());
+        window.set_screen(ScreenKind::Settings);
+        window.set_update_version("0.4.0".into());
+        scroll(3000.0);
+        visible_by_label(&window, "Update now")
+            .single_click(PointerEventButton::Left)
+            .await;
+        assert_eq!(updates.get(), 2);
+        window.set_update_version("".into());
+
         // Books: the search field opens the keyboard and a book opens its page.
         window.set_screen(ScreenKind::Books);
         let section = Rc::new(Cell::new(-1));

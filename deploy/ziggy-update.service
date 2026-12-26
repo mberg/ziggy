@@ -1,0 +1,10 @@
+[Unit]
+Description=Install the newest Ziggy
+# Started by the player, from the update question on the screen or from Settings.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ziggy/update
+TimeoutStartSec=20min
+# The installer passes files through /tmp; its own copy keeps them away from other programs.
+PrivateTmp=yes

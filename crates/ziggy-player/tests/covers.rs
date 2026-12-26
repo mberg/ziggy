@@ -79,6 +79,7 @@ fn a_long_list_loads_only_the_covers_on_screen() {
             voice: false,
             home: Vec::new(),
             airplay: false,
+            wifi_picker: false,
             spotify: true,
             my_music: false,
             music_share_available: false,

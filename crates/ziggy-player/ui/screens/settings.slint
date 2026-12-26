@@ -159,6 +159,10 @@ export component SettingsScreen inherits Rectangle {
     callback find-wifi();
     callback pick-wifi(string);
     in property <bool> restarting;
+    // A newer version of Ziggy that can be installed, or empty.
+    in property <string> update-version;
+    in property <string> update-message;
+    callback install-update();
     callback rename-device();
     callback find-speakers();
     callback power-off();
@@ -224,6 +228,32 @@ export component SettingsScreen inherits Rectangle {
                         font-size: Theme.font-small;
                         horizontal-alignment: right;
                     }
+                }
+            }
+            if root.update-version != "": Card {
+                title: "Update available";
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Ziggy " + root.update-version;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    SmallPill {
+                        label: "Update now";
+                        primary: true;
+                        enabled: !root.restarting && !root.wifi-joining;
+                        clicked => { root.install-update(); }
+                    }
+                }
+                Text {
+                    text: root.update-message;
+                    color: Theme.text-dim;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
                 }
             }
             Card {

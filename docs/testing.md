@@ -231,6 +231,8 @@ The gear at the bottom of the left rail opens Settings.
 - [ ] With `--fake`, Connection → Wi-Fi networks lists six pretend networks. "Upstairs" joins and restarts, "Next Door" always refuses its password, and "Garden Shed" fails with a message.
 - [ ] On a Pi, after `ziggy update`: join a new network, and the player restarts on it. Switch back to the first one without typing its password. Both still work after a power cut.
 - [ ] On a Pi, type a wrong password: it asks again, and the player is back on the network from before within a minute.
+- [ ] With `--fake`, 30 seconds after starting, "Update to Ziggy 99.0.0?" shows. "Later" closes it, and Settings then has "Update available" at the top. "Update now" says it's updating, then the player restarts.
+- [ ] On a Pi running an older release, the question shows about 30 seconds after starting. "Update now" installs the newest release and the player restarts on it; the bottom of Settings shows the new version. `journalctl -u ziggy-update` has the steps.
 - [ ] Your choices are kept in `dev/state/settings.json`. Delete that file to go back to the config file's values.
 
 ## On the Pi

@@ -590,6 +590,11 @@ pub struct SettingsView {
     pub wifi_networks: Vec<SpeakerRowView>,
     /// A line under the networks: how the last search or join went.
     pub wifi_message: String,
+    /// A newer version that can be installed; empty when there's none.
+    pub update_version: String,
+    /// How the last try at updating went, or what updating does.
+    pub update_message: String,
+    pub updating: bool,
     /// Turn off was confirmed.
     pub powering_off: bool,
     /// AirPlay can run here, so Settings offers it.
@@ -716,6 +721,8 @@ pub struct View {
     /// Recent songs from this device's history, newest first, while Songs is picked.
     pub recent_song_rows: Vec<RecentSongView>,
     pub settings: SettingsView,
+    /// The version the update question offers; None while there's nothing to ask.
+    pub update_question: Option<String>,
 }
 
 pub fn fmt_ms(ms: u32) -> String {
@@ -888,7 +895,31 @@ pub fn build(state: &AppState) -> View {
             Vec::new()
         },
         settings: settings(state),
+        update_question: update_question(state),
     }
+}
+
+/// The update question waits while something else needs the screen: typing, another question, a
+/// voice request, a restart, or falling asleep to music.
+fn update_question(state: &AppState) -> Option<String> {
+    let d = &state.device;
+    let busy = state.keyboard_open
+        || state.text_entry.is_some()
+        || state.picker.is_some()
+        || state.confirm_delete.is_some()
+        || state.editing.is_some()
+        || state.voice.phase != crate::app::VoicePhase::Idle
+        || state.sleep_ends_ms.is_some()
+        || state.pairing_needed
+        || state.auth_needed
+        || d.powering_off
+        || d.restarting
+        || d.reconnecting
+        || d.wifi_picker.joining.is_some();
+    d.update
+        .available
+        .clone()
+        .filter(|_| d.update.asking && !busy)
 }
 
 fn settings(state: &AppState) -> SettingsView {
@@ -1012,6 +1043,17 @@ fn settings(state: &AppState) -> SettingsView {
             })
             .collect(),
         wifi_message: d.wifi_picker.message.clone().unwrap_or_default(),
+        update_version: d.update.available.clone().unwrap_or_default(),
+        update_message: if d.update.failed {
+            "The update didn't install, so nothing has changed. Check the Wi-Fi and try again."
+                .into()
+        } else if d.update.available.is_some() && d.update.available == d.update.didnt_start {
+            "This version didn't start on this player, so the one from before was put back. You can try again."
+                .into()
+        } else {
+            "Updating takes a few minutes. Music stops while Ziggy restarts.".into()
+        },
+        updating: d.update.installing,
         powering_off: d.powering_off,
         airplay_available: state.airplay.available,
         airplay_enabled: state.airplay.enabled,

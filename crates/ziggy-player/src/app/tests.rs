@@ -3050,3 +3050,82 @@ fn the_network_in_use_and_ones_ziggy_cant_join_do_nothing() {
             .starts_with("Ziggy can't join Office")
     );
 }
+
+fn newer_version(version: &str) -> Input {
+    Input::Update(UpdateNews::Available(version.into()))
+}
+
+#[test]
+fn a_newer_version_is_asked_about_once_and_stays_in_settings() {
+    let mut c = core();
+    assert_eq!(crate::view::build(c.state()).settings.update_version, "");
+    c.handle(newer_version("0.4.0"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question.as_deref(), Some("0.4.0"));
+
+    let fx = c.handle(ui(UiAction::UpdateLater), 0);
+    let saved = c.state().device.saved.clone();
+    assert_eq!(saved.update_skipped.as_deref(), Some("0.4.0"));
+    assert_eq!(fx, [Effect::SaveSettings(saved.clone())]);
+    c.handle(newer_version("0.4.0"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question, None);
+    assert_eq!(v.settings.update_version, "0.4.0");
+
+    // After a restart "Later" still holds, until there's a newer one again.
+    let (mut c, _) = Core::new(CoreConfig { saved, ..config() }, 0);
+    c.handle(newer_version("0.4.0"), 0);
+    assert_eq!(crate::view::build(c.state()).update_question, None);
+    c.handle(newer_version("0.4.1"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question.as_deref(), Some("0.4.1"));
+}
+
+#[test]
+fn an_update_installs_once_and_can_be_tried_again() {
+    let mut c = core();
+    assert!(c.handle(ui(UiAction::InstallUpdate), 0).is_empty());
+    c.handle(newer_version("0.4.0"), 0);
+    assert_eq!(
+        c.handle(ui(UiAction::InstallUpdate), 0),
+        [Effect::InstallUpdate]
+    );
+    assert!(c.handle(ui(UiAction::InstallUpdate), 0).is_empty());
+    let v = crate::view::build(c.state());
+    assert!(v.settings.updating && v.update_question.is_none());
+
+    c.handle(Input::Update(UpdateNews::Failed), 0);
+    let s = crate::view::build(c.state()).settings;
+    assert!(!s.updating);
+    assert!(s.update_message.contains("nothing has changed"));
+    assert_eq!(
+        c.handle(ui(UiAction::InstallUpdate), 0),
+        [Effect::InstallUpdate]
+    );
+}
+
+#[test]
+fn a_version_that_didnt_start_is_only_offered_in_settings() {
+    let mut c = core();
+    c.handle(Input::Update(UpdateNews::DidntStart("0.4.0".into())), 0);
+    c.handle(newer_version("0.4.0"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question, None);
+    assert!(v.settings.update_message.contains("didn't start"));
+    c.handle(newer_version("0.4.1"), 0);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question.as_deref(), Some("0.4.1"));
+    assert!(!v.settings.update_message.contains("didn't start"));
+}
+
+#[test]
+fn the_update_question_waits_for_typing_and_sleep() {
+    let mut c = core();
+    c.handle(ui(UiAction::RenameDevice), 0);
+    c.handle(newer_version("0.4.0"), 0);
+    assert_eq!(crate::view::build(c.state()).update_question, None);
+    c.handle(ui(UiAction::CancelText), 0);
+    assert!(crate::view::build(c.state()).update_question.is_some());
+    c.handle(ui(UiAction::SetSleepTimer(Some(30))), 0);
+    assert_eq!(crate::view::build(c.state()).update_question, None);
+}

@@ -18,6 +18,7 @@ pub mod player;
 pub mod runtime;
 pub mod settings;
 pub mod ui_bridge;
+pub mod updates;
 pub mod view;
 pub mod voice;
 pub mod wifi;

@@ -256,6 +256,10 @@ pub fn wire_callbacks(window: &AppWindow, inputs: UnboundedSender<Input>) {
     let s = send.clone();
     window.on_find_wifi(move || s(UiAction::FindWifi));
     let s = send.clone();
+    window.on_install_update(move || s(UiAction::InstallUpdate));
+    let s = send.clone();
+    window.on_update_later(move || s(UiAction::UpdateLater));
+    let s = send.clone();
     window.on_pick_wifi(move |name| s(UiAction::PickWifi(name.to_string())));
     let s = send.clone();
     window.on_toggle_name_shown(move || s(UiAction::ToggleTextShown));
@@ -642,6 +646,10 @@ impl Bridge {
             .collect();
         w.set_wifi_networks(ModelRc::new(VecModel::from(networks)));
         w.set_powering_off(s.powering_off);
+        w.set_update_version(s.update_version.as_str().into());
+        w.set_update_message(s.update_message.as_str().into());
+        w.set_updating(s.updating);
+        w.set_update_question(v.update_question.as_deref().unwrap_or_default().into());
         let speakers: Vec<SpeakerRowData> = s
             .speakers
             .iter()

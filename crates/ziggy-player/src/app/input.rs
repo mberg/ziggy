@@ -32,6 +32,7 @@ pub enum Input {
     /// The Wi-Fi connection; None when this computer doesn't report one.
     Wifi(Option<WifiStatus>),
     WifiPicker(WifiUpdate),
+    Update(UpdateNews),
     /// The player isn't signed in to Spotify: it waits to be picked in a Spotify app.
     PairingNeeded(bool),
     AirPlay(AirPlayUpdate),
@@ -94,6 +95,17 @@ pub enum WifiCommand {
         /// None uses the saved login, or none for an open network.
         password: Option<String>,
     },
+}
+
+/// What the update check, or an update, came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateNews {
+    /// This version is newer than the one running.
+    Available(String),
+    /// This version was tried here, didn't keep running, and was taken off again.
+    DidntStart(String),
+    /// The update stopped before anything changed.
+    Failed,
 }
 
 /// What the Wi-Fi picker's work came to; joins carry the network's name.
@@ -396,6 +408,10 @@ pub enum UiAction {
     CancelText,
     /// Show or hide the Wi-Fi password being typed.
     ToggleTextShown,
+    /// Install the newer version, from the question or from Settings.
+    InstallUpdate,
+    /// The update question: not now.
+    UpdateLater,
     /// Settings: look for Wi-Fi networks.
     FindWifi,
     /// Settings: join this network, asking for its password if it isn't saved.
@@ -620,6 +636,8 @@ pub enum Effect {
     Reconnect,
     /// List Wi-Fi networks, or join one.
     Wifi(WifiCommand),
+    /// Install the newest release, which restarts the player.
+    InstallUpdate,
     AirPlay(AirPlayCommand),
     /// Turn the shared music folder on or off.
     MusicShare(bool),

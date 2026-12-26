@@ -58,6 +58,9 @@ pub struct Settings {
     /// The music folder is shared on the network; the config's `music_share` when unset.
     #[serde(default)]
     pub music_share: Option<bool>,
+    /// The newest version "Later" was tapped for, so the question isn't asked again for it.
+    #[serde(default)]
+    pub update_skipped: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -132,6 +135,7 @@ mod tests {
             airplay: Some(true),
             my_music: Some(true),
             music_share: Some(false),
+            update_skipped: Some("0.4.0".into()),
         };
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), settings);
@@ -152,6 +156,7 @@ mod tests {
             airplay: None,
             my_music: None,
             music_share: None,
+            update_skipped: None,
         }
         .apply(&mut config);
         assert_eq!(config.device_name, "Kitchen");
@@ -174,6 +179,7 @@ mod tests {
             airplay: None,
             my_music: None,
             music_share: None,
+            update_skipped: None,
         }
         .apply(&mut config);
         assert_eq!(config.bluetooth_speaker, None);

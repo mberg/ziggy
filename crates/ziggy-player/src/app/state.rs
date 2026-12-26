@@ -201,6 +201,21 @@ pub struct DeviceSettings {
     pub sonos_rooms: Vec<crate::settings::SonosRoom>,
     pub sonos_scanning: bool,
     pub wifi_picker: WifiPicker,
+    pub update: UpdateState,
+}
+
+/// A newer version of Ziggy, and how installing it is going.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UpdateState {
+    /// The newer version, once one is found.
+    pub available: Option<String>,
+    /// The question whether to install it is waiting for an answer.
+    pub asking: bool,
+    pub installing: bool,
+    /// A version that was tried here and didn't keep running.
+    pub didnt_start: Option<String>,
+    /// The last try stopped before anything changed.
+    pub failed: bool,
 }
 
 /// The Wi-Fi list in Settings.

@@ -4,6 +4,7 @@ pub mod input;
 pub mod state;
 #[cfg(test)]
 pub(crate) mod tests;
+mod updates;
 mod voice;
 mod wifi;
 
@@ -325,6 +326,7 @@ impl Core {
             Input::Temperature(c) => self.state.device.temperature_c = c,
             Input::Wifi(wifi) => self.on_wifi(wifi, now_ms, &mut fx),
             Input::WifiPicker(update) => self.on_wifi_picker(update, &mut fx),
+            Input::Update(news) => self.on_update_news(news),
             Input::PairingNeeded(needed) => self.state.pairing_needed = needed,
             Input::AirPlay(update) => self.on_airplay(update, now_ms, &mut fx),
             Input::Music(MusicUpdate::Search { query, results }) => {
@@ -1375,6 +1377,8 @@ impl Core {
             }
             UiAction::CancelText => self.state.text_entry = None,
             UiAction::ToggleTextShown => self.toggle_wifi_password_shown(),
+            UiAction::InstallUpdate => self.install_update(fx),
+            UiAction::UpdateLater => self.update_later(fx),
             UiAction::FindWifi => self.find_wifi(fx),
             UiAction::PickWifi(name) => self.pick_wifi(name, fx),
             UiAction::OpenPicker(track_uri) => {

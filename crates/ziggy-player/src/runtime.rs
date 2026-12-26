@@ -346,6 +346,7 @@ async fn run(
     dispatch(effects, &outputs, &platform);
     crate::platform::spawn_temperature(outputs.inputs.clone());
     crate::platform::spawn_wifi(outputs.inputs.clone());
+    crate::updates::spawn_check(outputs.fake, outputs.inputs.clone());
     publish(core.state().clone());
 
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -480,6 +481,12 @@ fn dispatch(effects: Vec<Effect>, outputs: &Outputs, platform: &crate::platform:
             }
             Effect::Wifi(command) => {
                 crate::wifi::run(command, outputs.fake, outputs.inputs.clone());
+            }
+            Effect::InstallUpdate => {
+                tokio::spawn(crate::updates::install(
+                    outputs.fake,
+                    outputs.inputs.clone(),
+                ));
             }
             Effect::SaveSettings(settings) => {
                 if let Err(e) = settings.save(&outputs.state_dir) {

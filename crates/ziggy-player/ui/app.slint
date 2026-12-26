@@ -17,7 +17,7 @@ import { ArtistScreen } from "screens/artist.slint";
 import { Keyboard } from "components/keyboard.slint";
 import { PlaylistPicker } from "components/picker.slint";
 import { NameDialog } from "components/name_dialog.slint";
-import { ConfirmDelete } from "components/confirm_dialog.slint";
+import { ConfirmDelete, UpdateQuestion } from "components/confirm_dialog.slint";
 import { SettingsScreen } from "screens/settings.slint";
 import { BooksScreen } from "screens/books.slint";
 import { BookScreen, ChapterData } from "screens/book.slint";
@@ -97,6 +97,13 @@ export component AppWindow inherits Window {
     in property <string> name-save-label;
     callback toggle-name-shown();
     in property <bool> powering-off;
+    // A newer version of Ziggy, or empty; the question is empty when there's nothing to ask.
+    in property <string> update-version;
+    in property <string> update-message;
+    in property <string> update-question;
+    in property <bool> updating;
+    callback install-update();
+    callback update-later();
     in property <bool> restarting;
     in property <string> search-query;
     in property <bool> keyboard-open;
@@ -422,6 +429,9 @@ export component AppWindow inherits Window {
         find-wifi => { root.find-wifi(); }
         pick-wifi(name) => { root.pick-wifi(name); }
         restarting: root.restarting;
+        update-version: root.update-version;
+        update-message: root.update-message;
+        install-update => { root.install-update(); }
         rename-device => { root.rename-device(); }
         find-speakers => { root.find-speakers(); }
         power-off => { root.power-off(); }
@@ -577,6 +587,41 @@ export component AppWindow inherits Window {
         name: root.confirm-delete;
         confirm => { root.confirm-delete-playlist(); }
         cancel => { root.cancel-delete(); }
+    }
+    if root.update-question != "": UpdateQuestion {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        version: root.update-question;
+        confirm => { root.install-update(); }
+        cancel => { root.update-later(); }
+    }
+    // The player restarts by itself when the update is in, which closes this.
+    if root.updating: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: Theme.backdrop;
+        TouchArea {}
+        VerticalLayout {
+            alignment: center;
+            spacing: 10px;
+            Text {
+                text: "Updating to Ziggy " + root.update-version + "…";
+                color: Theme.text;
+                font-size: Theme.font-title;
+                font-weight: 800;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "This takes a few minutes. Keep Ziggy plugged in.\nIt restarts by itself when it's done.";
+                color: Theme.text-dim;
+                font-size: Theme.font-body;
+                horizontal-alignment: center;
+            }
+        }
     }
     // Shutting down: a plain screen saying when it's safe to unplug.
     if root.powering-off: Rectangle {

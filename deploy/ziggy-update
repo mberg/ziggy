@@ -1,0 +1,95 @@
+#!/bin/sh
+# Ziggy: installs the newest release from GitHub on this player. Runs as root from
+# ziggy-update.service, which the player may start but can't pass anything to.
+#
+# It downloads the release's player and its `ziggy` tool, checks both against the release's
+# checksums, and lets that `ziggy` do what `ziggy update` does from a computer. So an update
+# also brings new services and permissions, not only the player. If the new player doesn't
+# keep running, the old one is put back.
+#
+# Exits 0 when the new version runs or there's nothing newer.
+set -eu
+export LC_ALL=C
+
+releases=https://github.com/mberg/ziggy/releases
+bin=/usr/local/bin/ziggy-player
+old=/usr/local/bin/ziggy-player.old
+# The version that didn't start here, for the player to say so and not ask about it again.
+failed=/usr/local/lib/ziggy/update-failed
+# On the card: /tmp is in memory, and a Pi may have too little for this.
+work=/var/cache/ziggy-update
+
+say() { echo "ziggy-update: $*"; }
+
+fetch() {
+    curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 500 --speed-time 60 "$@"
+}
+
+# True once the player has kept running for 15 seconds. It gets a few tries, because it also
+# restarts when a setting is changed.
+keeps_running() {
+    for _ in 1 2 3; do
+        before=$(systemctl show -p MainPID --value ziggy-player)
+        sleep 15
+        after=$(systemctl show -p MainPID --value ziggy-player)
+        if [ "$before" != 0 ] && [ "$before" = "$after" ] \
+            && systemctl is-active --quiet ziggy-player; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The newest release's page has its tag in the address.
+latest=$(fetch -o /dev/null -w '%{url_effective}' "$releases/latest")
+tag=${latest##*/}
+if ! echo "$tag" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+    say "no release found at $latest"
+    exit 1
+fi
+new=${tag#v}
+installed=$("$bin" --version | cut -d' ' -f2)
+if [ "$(printf '%s\n%s\n' "$installed" "$new" | sort -V | tail -1)" = "$installed" ]; then
+    say "$installed is the newest"
+    exit 0
+fi
+
+say "updating from $installed to $new"
+rm -rf "$work"
+mkdir -m 700 "$work"
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+for file in SHA256SUMS ziggy-linux-arm64.tar.gz ziggy-player-linux-arm64.tar.gz; do
+    fetch -o "$file" "$releases/download/$tag/$file"
+done
+grep -E ' [ *]?(ziggy|ziggy-player)-linux-arm64\.tar\.gz$' SHA256SUMS > wanted
+[ "$(wc -l < wanted)" -eq 2 ]
+sha256sum -c --quiet wanted
+tar xzf ziggy-linux-arm64.tar.gz ziggy
+tar xzf ziggy-player-linux-arm64.tar.gz ziggy-player
+# A download that can't run here stops before anything is changed.
+[ "$(./ziggy-player --version | cut -d' ' -f2)" = "$new" ]
+./ziggy --version >/dev/null
+
+rm -f "$failed"
+cp -p "$bin" "$old"
+sync "$old"
+if ./ziggy update-here --player-binary "$work/ziggy-player" && keeps_running; then
+    say "updated to $new"
+    rm -f "$old"
+    exit 0
+fi
+
+if cmp -s "$bin" "$old"; then
+    say "stopped before the player was changed"
+    rm -f "$old"
+    exit 1
+fi
+say "$new didn't work here; putting $installed back"
+echo "$new" > "$failed"
+chmod 644 "$failed"
+mv -f "$old" "$bin"
+sync
+systemctl reset-failed ziggy-player 2>/dev/null || true
+systemctl restart ziggy-player
+exit 1
