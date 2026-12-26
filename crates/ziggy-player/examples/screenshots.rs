@@ -116,6 +116,13 @@ fn main() -> anyhow::Result<()> {
                         let _ = inputs.send(input.clone());
                     }
                     step.set(i + 1);
+                    // Covers are loaded when they're drawn, and a hidden window doesn't draw.
+                    let weak = weak.clone();
+                    slint::Timer::single_shot(Duration::from_millis(700), move || {
+                        if let Some(window) = weak.upgrade() {
+                            let _ = window.window().take_snapshot();
+                        }
+                    });
                 }
                 None => {
                     t.stop();
