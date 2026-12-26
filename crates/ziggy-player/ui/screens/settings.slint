@@ -85,11 +85,17 @@ component Swatch inherits Rectangle {
 
 component SpeakerRow inherits Rectangle {
     in property <SpeakerRowData> data;
+    in property <image> icon: @image-url("../icons/speaker.svg");
+    in property <bool> enabled: true;
+    accessible-role: button;
+    accessible-label: root.data.name;
+    accessible-action-default => { root.clicked(); }
     callback clicked();
     height: 56px;
     border-radius: 10px;
     background: touch.pressed ? Theme.surface-hi : Theme.bg;
     touch := TouchArea {
+        enabled: root.enabled;
         clicked => { root.clicked(); }
     }
     HorizontalLayout {
@@ -99,7 +105,7 @@ component SpeakerRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Image {
-                source: @image-url("../icons/speaker.svg");
+                source: root.icon;
                 width: 24px;
                 height: 24px;
                 colorize: Theme.text-dim;
@@ -143,6 +149,14 @@ export component SettingsScreen inherits Rectangle {
     in property <bool> temperature-hot;
     in property <string> wifi;
     in property <bool> wifi-weak;
+    // The Wi-Fi list: networks can be found and joined here.
+    in property <bool> wifi-picker;
+    in property <bool> wifi-searching;
+    in property <bool> wifi-joining;
+    in property <[SpeakerRowData]> wifi-networks;
+    in property <string> wifi-message;
+    callback find-wifi();
+    callback pick-wifi(string);
     in property <bool> restarting;
     callback rename-device();
     callback find-speakers();
@@ -334,13 +348,38 @@ export component SettingsScreen inherits Rectangle {
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: start;
+                    if root.wifi-picker: SmallPill {
+                        label: root.wifi-searching ? "Looking…" : "Wi-Fi networks";
+                        primary: true;
+                        enabled: !root.wifi-searching && !root.wifi-joining && !root.restarting;
+                        clicked => { root.find-wifi(); }
+                    }
                     SmallPill {
                         label: "Reconnect";
+                        enabled: !root.wifi-joining && !root.restarting;
                         clicked => { root.reconnect(); }
                     }
                 }
+                if root.wifi-message != "": Text {
+                    text: root.wifi-message;
+                    color: root.restarting ? Theme.accent : Theme.text;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
+                for network in root.wifi-networks: SpeakerRow {
+                    data: network;
+                    icon: @image-url("../icons/wifi.svg");
+                    enabled: !root.wifi-joining && !root.restarting;
+                    clicked => { root.pick-wifi(network.address); }
+                }
+                if root.wifi-networks.length > 0: Text {
+                    text: "Tap a network to join it. Its password is saved on this player. Music from Spotify stops while it switches.";
+                    color: Theme.text-dim;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
                 Text {
-                    text: "Rejoins the Wi-Fi and Spotify. Try it if music or the library stops loading.";
+                    text: "Reconnect rejoins the same Wi-Fi and Spotify. Try it if music or the library stops loading.";
                     color: Theme.text-dim;
                     font-size: Theme.font-small;
                     wrap: word-wrap;

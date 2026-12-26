@@ -31,6 +31,7 @@ pub enum Input {
     Temperature(Option<i32>),
     /// The Wi-Fi connection; None when this computer doesn't report one.
     Wifi(Option<WifiStatus>),
+    WifiPicker(WifiUpdate),
     /// The player isn't signed in to Spotify: it waits to be picked in a Spotify app.
     PairingNeeded(bool),
     AirPlay(AirPlayUpdate),
@@ -58,6 +59,52 @@ pub enum WifiStatus {
         signal: u8,
     },
     Disconnected,
+}
+
+/// How a network is protected, as far as joining it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WifiSecurity {
+    Open,
+    /// WPA or WPA2 with a password, including WPA2/WPA3 mixed networks.
+    Wpa,
+    /// WPA3 only.
+    Wpa3,
+    /// Needs a username or certificate, or is too old to join.
+    Unsupported,
+}
+
+/// A network in Settings' Wi-Fi list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiNetwork {
+    pub name: String,
+    /// 0-100.
+    pub signal: u8,
+    pub security: WifiSecurity,
+    pub in_use: bool,
+    /// Its login is saved on this device.
+    pub saved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WifiCommand {
+    Search,
+    Join {
+        network: String,
+        security: WifiSecurity,
+        /// None uses the saved login, or none for an open network.
+        password: Option<String>,
+    },
+}
+
+/// What the Wi-Fi picker's work came to; joins carry the network's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WifiUpdate {
+    Found(Vec<WifiNetwork>),
+    SearchFailed,
+    /// Joined, and the login is saved.
+    Joined(String),
+    WrongPassword(String),
+    JoinFailed(String),
 }
 
 /// Work for the audiobooks service.
@@ -347,6 +394,12 @@ pub enum UiAction {
     /// The keyboard's Done key: saves a name, or hides the search keyboard.
     KeyboardDone,
     CancelText,
+    /// Show or hide the Wi-Fi password being typed.
+    ToggleTextShown,
+    /// Settings: look for Wi-Fi networks.
+    FindWifi,
+    /// Settings: join this network, asking for its password if it isn't saved.
+    PickWifi(String),
     EditPlaylist(String),
     FinishEditing,
     RemoveTrack(usize),
@@ -565,6 +618,8 @@ pub enum Effect {
     PowerOff,
     /// Rejoin the Wi-Fi, then restart the player so Spotify connects afresh.
     Reconnect,
+    /// List Wi-Fi networks, or join one.
+    Wifi(WifiCommand),
     AirPlay(AirPlayCommand),
     /// Turn the shared music folder on or off.
     MusicShare(bool),

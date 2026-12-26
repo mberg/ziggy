@@ -227,6 +227,9 @@ The gear at the bottom of the left rail opens Settings.
 - [ ] It shows your Spotify account name and ID.
 - [ ] The pencil next to the device name opens the keyboard. Saving says "Restarting the player…", the player restarts, and Spotify on your phone shows the new name.
 - [ ] On the Mac, the Speaker section says speakers are paired on the Raspberry Pi. With `--fake`, "Find speakers" lists three pretend speakers; picking "Boombox" restarts on it, and "Old Speaker" fails with a message.
+- [ ] With `--fake`, Connection → Wi-Fi networks lists six pretend networks. "Upstairs" joins and restarts, "Next Door" always refuses its password, and "Garden Shed" fails with a message.
+- [ ] On a Pi, after `ziggy update`: join a new network, and the player restarts on it. Switch back to the first one without typing its password. Both still work after a power cut.
+- [ ] On a Pi, type a wrong password: it asks again, and the player is back on the network from before within a minute.
 - [ ] Your choices are kept in `dev/state/settings.json`. Delete that file to go back to the config file's values.
 
 ## On the Pi

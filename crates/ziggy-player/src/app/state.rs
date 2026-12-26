@@ -200,6 +200,20 @@ pub struct DeviceSettings {
     /// Sonos rooms found on the network by the last scan.
     pub sonos_rooms: Vec<crate::settings::SonosRoom>,
     pub sonos_scanning: bool,
+    pub wifi_picker: WifiPicker,
+}
+
+/// The Wi-Fi list in Settings.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiPicker {
+    /// Networks can be listed and joined here (the Pi, or `--fake` mode).
+    pub available: bool,
+    pub searching: bool,
+    pub networks: Vec<crate::app::WifiNetwork>,
+    /// The network being joined.
+    pub joining: Option<String>,
+    /// How the last search or join went.
+    pub message: Option<String>,
 }
 
 /// Audiobooks from an Audiobookshelf server.
@@ -296,6 +310,13 @@ pub enum TextPurpose {
     /// Shown as dots.
     BooksPassword {
         username: String,
+    },
+    /// Shown as dots unless `shown`.
+    WifiPassword {
+        network: String,
+        shown: bool,
+        /// Why the password is being asked for again; empty the first time.
+        problem: String,
     },
 }
 

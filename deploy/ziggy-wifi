@@ -1,0 +1,95 @@
+#!/bin/sh
+# Ziggy: lists and joins Wi-Fi networks for the Wi-Fi picker in Settings. The player runs
+# this through sudo, as exactly `wifi list` or `wifi join`; what to join comes on standard
+# input, so the sudo rule has no open arguments and the password stays out of sudo's log.
+#
+#   list   prints one IN-USE:SIGNAL:SECURITY:SSID line per access point, then `--- saved`,
+#          then the name of each network with a saved login.
+#   join   reads three lines: the network's name, its security (open, wpa or sae), and a
+#          password, or an empty line to use the saved login. On failure it goes back to the
+#          network that was in use, and a login that didn't work isn't kept.
+#          Exits 0 when joined, 2 when the password is wrong, 1 for anything else.
+export LC_ALL=C
+
+profiles() {
+    nmcli -t -f UUID,TYPE connection show | sed -n 's/:802-11-wireless$//p'
+}
+
+ssid_of() {
+    nmcli --escape no -g 802-11-wireless.ssid connection show uuid "$1" 2>/dev/null
+}
+
+new_uuid() {
+    cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen
+}
+
+list() {
+    nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID device wifi list ifname wlan0 --rescan yes 2>/dev/null \
+        || nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID device wifi list ifname wlan0 --rescan no \
+        || exit 1
+    echo '--- saved'
+    for uuid in $(profiles); do
+        ssid_of "$uuid"
+    done
+}
+
+join() {
+    IFS= read -r ssid
+    IFS= read -r security
+    IFS= read -r password
+    [ -n "$ssid" ] || exit 1
+    before=$(nmcli -t -f UUID,DEVICE connection show --active | sed -n 's/:wlan0$//p' | head -1)
+
+    added=
+    if [ "$security" = open ] || [ -n "$password" ]; then
+        uuid=$(new_uuid)
+        added=$uuid
+        set -- type wifi ifname wlan0 con-name "$ssid" ssid "$ssid" \
+            connection.uuid "$uuid" connection.autoconnect yes
+        case "$security" in
+            open) ;;
+            wpa) set -- "$@" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$password" ;;
+            sae) set -- "$@" wifi-sec.key-mgmt sae wifi-sec.psk "$password" ;;
+            *) exit 1 ;;
+        esac
+        nmcli connection add "$@" >/dev/null || exit 1
+    else
+        uuid=
+        for saved in $(profiles); do
+            if [ "$(ssid_of "$saved")" = "$ssid" ]; then
+                uuid=$saved
+                break
+            fi
+        done
+        # The saved login has gone since the list was made: ask for the password.
+        [ -n "$uuid" ] || exit 2
+    fi
+
+    if out=$(nmcli --wait 45 connection up uuid "$uuid" 2>&1); then
+        # The new login replaces older ones for the same network.
+        if [ -n "$added" ]; then
+            for old in $(profiles); do
+                if [ "$old" != "$uuid" ] && [ "$(ssid_of "$old")" = "$ssid" ]; then
+                    nmcli connection delete uuid "$old" >/dev/null 2>&1
+                fi
+            done
+        fi
+        exit 0
+    fi
+    echo "$out" >&2
+    [ -z "$added" ] || nmcli connection delete uuid "$added" >/dev/null 2>&1
+    if [ -n "$before" ]; then
+        nmcli --wait 45 connection up uuid "$before" >/dev/null 2>&1 \
+            || nmcli --wait 45 device connect wlan0 >/dev/null 2>&1
+    fi
+    case "$out" in
+        *[Ss]ecrets\ were\ required*) exit 2 ;;
+    esac
+    exit 1
+}
+
+case "$1" in
+    list) list ;;
+    join) join ;;
+    *) exit 64 ;;
+esac

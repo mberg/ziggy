@@ -581,6 +581,15 @@ pub struct SettingsView {
     pub wifi: String,
     /// No Wi-Fi, or a signal weak enough to drop out.
     pub wifi_weak: bool,
+    /// Wi-Fi networks can be listed and joined here.
+    pub wifi_picker: bool,
+    pub wifi_searching: bool,
+    /// A network is being joined, so another can't be picked.
+    pub wifi_joining: bool,
+    /// Networks found by the last search; `address` is the name.
+    pub wifi_networks: Vec<SpeakerRowView>,
+    /// A line under the networks: how the last search or join went.
+    pub wifi_message: String,
     /// Turn off was confirmed.
     pub powering_off: bool,
     /// AirPlay can run here, so Settings offers it.
@@ -611,6 +620,14 @@ pub struct PickerView {
 pub struct TextEntryView {
     pub title: String,
     pub text: String,
+    /// What an empty field says.
+    pub placeholder: String,
+    /// A line under the field: why it's being asked again.
+    pub note: String,
+    /// "Show" or "Hide" for a password that can be shown; empty for no button.
+    pub show_label: String,
+    /// The button that finishes: "Save", or "Join" for a Wi-Fi password.
+    pub save_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -796,12 +813,39 @@ pub fn build(state: &AppState) -> View {
                 TextPurpose::BooksServer => "Audiobookshelf server".into(),
                 TextPurpose::BooksUsername => "Audiobookshelf username".into(),
                 TextPurpose::BooksPassword { username } => format!("Password for {username}"),
+                TextPurpose::WifiPassword { network, .. } => format!("Wi-Fi password for {network}"),
             },
             // Passwords show as dots.
             text: match entry.purpose {
-                TextPurpose::BooksPassword { .. } => "•".repeat(entry.text.chars().count()),
+                TextPurpose::BooksPassword { .. }
+                | TextPurpose::WifiPassword { shown: false, .. } => {
+                    "•".repeat(entry.text.chars().count())
+                }
                 _ => entry.text.clone(),
             },
+            placeholder: match entry.purpose {
+                TextPurpose::NewPlaylist { .. } | TextPurpose::Rename { .. } => "Playlist name",
+                TextPurpose::DeviceName => "Device name",
+                TextPurpose::BooksServer => "Server address",
+                TextPurpose::BooksUsername => "Username",
+                TextPurpose::BooksPassword { .. } | TextPurpose::WifiPassword { .. } => "Password",
+            }
+            .into(),
+            note: match &entry.purpose {
+                TextPurpose::WifiPassword { problem, .. } => problem.clone(),
+                _ => String::new(),
+            },
+            show_label: match entry.purpose {
+                TextPurpose::WifiPassword { shown: true, .. } => "Hide",
+                TextPurpose::WifiPassword { shown: false, .. } => "Show",
+                _ => "",
+            }
+            .into(),
+            save_label: match entry.purpose {
+                TextPurpose::WifiPassword { .. } => "Join",
+                _ => "Save",
+            }
+            .into(),
         }),
         confirm_delete: state.confirm_delete.as_ref().map(|uri| {
             find_collection(state, uri)
@@ -954,6 +998,20 @@ fn settings(state: &AppState) -> SettingsView {
                 signal,
             }) => format!("Wi-Fi {network} · {band} · {signal}%"),
         },
+        wifi_picker: d.wifi_picker.available,
+        wifi_searching: d.wifi_picker.searching,
+        wifi_joining: d.wifi_picker.joining.is_some(),
+        wifi_networks: d
+            .wifi_picker
+            .networks
+            .iter()
+            .map(|n| SpeakerRowView {
+                address: n.name.clone(),
+                name: n.name.clone(),
+                status: wifi_status(n, d.wifi_picker.joining.as_deref()),
+            })
+            .collect(),
+        wifi_message: d.wifi_picker.message.clone().unwrap_or_default(),
         powering_off: d.powering_off,
         airplay_available: state.airplay.available,
         airplay_enabled: state.airplay.enabled,
@@ -967,6 +1025,24 @@ fn settings(state: &AppState) -> SettingsView {
             Some(crate::app::WifiStatus::Connected { signal, .. }) => *signal < WEAK_WIFI,
         },
     }
+}
+
+/// The right-hand side of a network's row: "In use", or what joining takes and its signal.
+fn wifi_status(network: &crate::app::WifiNetwork, joining: Option<&str>) -> String {
+    use crate::app::WifiSecurity;
+    if joining == Some(network.name.as_str()) {
+        return "Joining…".into();
+    }
+    if network.in_use {
+        return "In use".into();
+    }
+    let kind = match network.security {
+        WifiSecurity::Unsupported => "Can't join · ",
+        _ if network.saved => "Saved · ",
+        WifiSecurity::Open => "No password · ",
+        WifiSecurity::Wpa | WifiSecurity::Wpa3 => "",
+    };
+    format!("{kind}{}%", network.signal)
 }
 
 /// Playlists the signed-in account owns, which are the only ones it can change.

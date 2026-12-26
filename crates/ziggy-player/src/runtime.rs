@@ -290,6 +290,7 @@ async fn run(
         voice: config.voice_model_dir.is_some(),
         home: home_pages,
         airplay: airplay_available,
+        wifi_picker: fake || crate::wifi::available(),
         spotify: config.spotify,
         my_music,
         music_share_available: share_available(),
@@ -476,6 +477,9 @@ fn dispatch(effects: Vec<Effect>, outputs: &Outputs, platform: &crate::platform:
                     tracing::info!("restarting so Spotify connects afresh");
                     crate::platform::restart();
                 });
+            }
+            Effect::Wifi(command) => {
+                crate::wifi::run(command, outputs.fake, outputs.inputs.clone());
             }
             Effect::SaveSettings(settings) => {
                 if let Err(e) = settings.save(&outputs.state_dir) {

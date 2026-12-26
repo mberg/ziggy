@@ -1,10 +1,17 @@
 import { Theme } from "../theme.slint";
 import { PillButton } from "pill_button.slint";
 
-// The name field for a new or renamed playlist. The keyboard docks below it.
+// A text field with a title: a playlist's name, a server address, a password. The keyboard docks below it.
 export component NameDialog inherits Rectangle {
     in property <string> title;
     in property <string> text;
+    in property <string> placeholder;
+    // A line under the field: why it's being asked again.
+    in property <string> note;
+    // "Show" or "Hide" for a password that can be shown; empty for no button.
+    in property <string> show-label;
+    in property <string> save-label: "Save";
+    callback toggle-shown();
     callback save();
     callback cancel();
     background: Theme.bg;
@@ -29,7 +36,7 @@ export component NameDialog inherits Rectangle {
                 padding-left: 16px;
                 padding-right: 16px;
                 Text {
-                    text: root.text == "" ? "Playlist name" : root.text;
+                    text: root.text == "" ? root.placeholder : root.text;
                     color: root.text == "" ? Theme.text-dim : Theme.text;
                     font-size: Theme.font-body;
                     font-weight: root.text == "" ? 400 : 800;
@@ -38,15 +45,25 @@ export component NameDialog inherits Rectangle {
                 }
             }
         }
+        if root.note != "": Text {
+            text: root.note;
+            color: Theme.danger;
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+        }
         HorizontalLayout {
             spacing: 12px;
             alignment: end;
+            if root.show-label != "": PillButton {
+                label: root.show-label;
+                clicked => { root.toggle-shown(); }
+            }
             PillButton {
                 label: "Cancel";
                 clicked => { root.cancel(); }
             }
             PillButton {
-                label: "Save";
+                label: root.save-label;
                 primary: true;
                 clicked => { root.save(); }
             }
