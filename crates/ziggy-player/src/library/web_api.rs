@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{FetchError, LibrarySource};
+use super::{FetchError, FirstTracks, LibrarySource};
 use crate::model::{
     Account, Collection, CollectionKind, EditOutcome, LIKED_URI, PlaylistEdit, SearchResults,
     Section, Track, liked_collection,
@@ -707,15 +707,6 @@ impl<H: Http, T: TokenSource> WebApi<H, T> {
     }
 
     async fn pages<I: DeserializeOwned>(&self, first: &str) -> Result<Vec<I>, FetchError> {
-        let entries = self.pages_with_gaps(first).await?;
-        Ok(entries.into_iter().flatten().collect())
-    }
-
-    /// Every entry in its place, None where Spotify lists one it no longer has.
-    async fn pages_with_gaps<I: DeserializeOwned>(
-        &self,
-        first: &str,
-    ) -> Result<Vec<Option<I>>, FetchError> {
         let mut out = Vec::new();
         let mut next = Some(first.to_string());
         while let Some(url) = next.take() {
@@ -726,7 +717,35 @@ impl<H: Http, T: TokenSource> WebApi<H, T> {
             }
         }
         out.truncate(MAX_ITEMS);
-        Ok(out)
+        Ok(out.into_iter().flatten().collect())
+    }
+
+    /// The songs of a list, page by page. `song` gets each entry with its place in the list,
+    /// counting those Spotify no longer has. The first page goes to `first` when more follow.
+    async fn track_pages<I: DeserializeOwned>(
+        &self,
+        url: &str,
+        first: &FirstTracks<'_>,
+        song: impl Fn(u32, I) -> Option<Track>,
+    ) -> Result<Vec<Track>, FetchError> {
+        let mut tracks = Vec::new();
+        let mut entries = 0;
+        let mut next = Some(url.to_string());
+        while let Some(url) = next.take() {
+            let page: Page<I> = decode(self.get(&url).await?)?;
+            let is_first = entries == 0;
+            for entry in page.items.into_iter().take(MAX_ITEMS - entries) {
+                tracks.extend(entry.and_then(|e| song(entries as u32, e)));
+                entries += 1;
+            }
+            if entries < MAX_ITEMS {
+                next = page.next;
+            }
+            if is_first && next.is_some() && !tracks.is_empty() {
+                first(tracks.clone());
+            }
+        }
+        Ok(tracks)
     }
 
     async fn playlists(&self) -> Result<Vec<Collection>, FetchError> {
@@ -788,37 +807,35 @@ impl<H: Http, T: TokenSource> WebApi<H, T> {
         ))
     }
 
-    async fn liked_tracks(&self) -> Result<Vec<Track>, FetchError> {
-        let items = self.pages::<SavedTrack>("/me/tracks?limit=50").await?;
-        Ok(items
-            .into_iter()
-            .filter_map(|s| s.track.and_then(|t| to_track(t, None)))
-            .collect())
+    async fn liked_tracks(&self, first: &FirstTracks<'_>) -> Result<Vec<Track>, FetchError> {
+        self.track_pages("/me/tracks?limit=50", first, |_, saved: SavedTrack| {
+            to_track(saved.track?, None)
+        })
+        .await
     }
 
-    async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>, FetchError> {
-        let items = match self
-            .pages_with_gaps::<PlaylistItem>(&format!("/playlists/{id}/items?limit=100"))
+    async fn playlist_tracks(
+        &self,
+        id: &str,
+        first: &FirstTracks<'_>,
+    ) -> Result<Vec<Track>, FetchError> {
+        let song = |position, entry: PlaylistItem| {
+            let track = to_track(entry.item.or(entry.track)?, None)?;
+            Some(Track {
+                position: Some(position),
+                ..track
+            })
+        };
+        match self
+            .track_pages(&format!("/playlists/{id}/items?limit=100"), first, song)
             .await
         {
             Err(FetchError::NotFound) => {
-                self.pages_with_gaps::<PlaylistItem>(&format!("/playlists/{id}/tracks?limit=100"))
-                    .await?
+                self.track_pages(&format!("/playlists/{id}/tracks?limit=100"), first, song)
+                    .await
             }
-            other => other?,
-        };
-        Ok(items
-            .into_iter()
-            .enumerate()
-            .filter_map(|(position, entry)| {
-                let entry = entry?;
-                let track = to_track(entry.item.or(entry.track)?, None)?;
-                Some(Track {
-                    position: Some(position as u32),
-                    ..track
-                })
-            })
-            .collect())
+            other => other,
+        }
     }
 
     async fn add(&self, playlist_uri: &str, track_uri: &str) -> Result<(), FetchError> {
@@ -1046,12 +1063,20 @@ impl<H: Http, T: TokenSource> LibrarySource for WebApi<H, T> {
     }
 
     async fn tracks(&self, collection_uri: &str) -> Result<Vec<Track>, FetchError> {
+        self.tracks_first_page(collection_uri, &|_| {}).await
+    }
+
+    async fn tracks_first_page(
+        &self,
+        collection_uri: &str,
+        first: &FirstTracks<'_>,
+    ) -> Result<Vec<Track>, FetchError> {
         if collection_uri == LIKED_URI {
-            return self.liked_tracks().await;
+            return self.liked_tracks(first).await;
         }
         let parts: Vec<&str> = collection_uri.split(':').collect();
         match parts.as_slice() {
-            ["spotify", "playlist", id] => self.playlist_tracks(id).await,
+            ["spotify", "playlist", id] => self.playlist_tracks(id, first).await,
             ["spotify", "album", id] => self.album_tracks(id).await,
             _ => Err(FetchError::Other(format!(
                 "unsupported collection {collection_uri}"
@@ -1259,6 +1284,42 @@ mod tests {
         assert_eq!(tracks[0].album, "Al");
         assert_eq!(tracks[0].image_url.as_deref(), Some("cover"));
         assert_eq!(tracks[0].position, Some(4), "counting what's left out");
+    }
+
+    #[tokio::test]
+    async fn a_long_list_hands_over_its_first_page_once() {
+        let song = |i| json!({"track": {"uri": format!("spotify:track:t{i}"), "name": "S", "duration_ms": 1, "artists": []}});
+        let http = FakeHttp::default()
+            .on(
+                "/playlists/p1/items?limit=100",
+                Ok(json!({"items": [song(0), null, song(2)], "next": format!("{BASE}/page2")})),
+            )
+            .on(
+                "/page2",
+                Ok(json!({"items": [song(3)], "next": format!("{BASE}/page3")})),
+            )
+            .on("/page3", Ok(json!({"items": [song(4)], "next": null})))
+            .on(
+                "/me/tracks?limit=50",
+                Ok(json!({"items": [song(9)], "next": null})),
+            );
+        let api = api(http);
+        let first = Mutex::new(Vec::new());
+        let take = |tracks: Vec<Track>| {
+            first
+                .lock()
+                .unwrap()
+                .push(tracks.iter().map(|t| t.position).collect::<Vec<_>>());
+        };
+        let all = api
+            .tracks_first_page("spotify:playlist:p1", &take)
+            .await
+            .unwrap();
+        let positions: Vec<_> = all.iter().map(|t| t.position).collect();
+        assert_eq!(positions, [Some(0), Some(2), Some(3), Some(4)]);
+        assert_eq!(*first.lock().unwrap(), [[Some(0), Some(2)]]);
+        api.tracks_first_page(LIKED_URI, &take).await.unwrap();
+        assert_eq!(first.lock().unwrap().len(), 1, "one page needs no preview");
     }
 
     #[tokio::test]

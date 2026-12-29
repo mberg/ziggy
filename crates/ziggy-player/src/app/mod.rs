@@ -441,8 +441,11 @@ impl Core {
             .cloned()
     }
 
-    /// Only playlists the signed-in account owns can be changed.
+    /// Only playlists the signed-in account owns can be changed, once all their songs are here.
     fn editable(&self, uri: &str) -> bool {
+        if self.state.tracks.get(uri).is_some_and(|slot| slot.partial) {
+            return false;
+        }
         let me = self.state.account.as_ref().map(|a| a.id.as_str());
         self.playlist(uri)
             .is_some_and(|p| me.is_some() && p.owner_id.as_deref() == me)
@@ -973,9 +976,12 @@ impl Core {
             return true;
         }
         if uri.starts_with("spotify:track:") {
-            return self
-                .loaded_tracks(LIKED_URI)
-                .is_some_and(|tracks| listed(tracks.len(), tracks.iter().any(|t| t.uri == uri)));
+            return self.state.tracks.get(LIKED_URI).is_some_and(|slot| {
+                slot.data.as_ref().is_some_and(|tracks| {
+                    let found = tracks.iter().any(|t| t.uri == uri);
+                    found || (!slot.partial && listed(tracks.len(), found))
+                })
+            });
         }
         let section = if uri.starts_with("spotify:album:") {
             Section::Albums
@@ -1831,7 +1837,22 @@ impl Core {
                 slot.data = Some(Arc::new(tracks));
                 slot.loading = false;
                 slot.failed = false;
+                slot.partial = false;
                 self.state.online = true;
+            }
+            LibraryUpdate::FirstTracks {
+                collection_uri,
+                tracks,
+            } => {
+                // A whole list is never replaced by a part of one.
+                if let Some(slot) = self.state.tracks.get_mut(&collection_uri)
+                    && (slot.data.is_none() || slot.partial)
+                {
+                    slot.data = Some(Arc::new(tracks));
+                    slot.partial = true;
+                    slot.failed = false;
+                    self.state.online = true;
+                }
             }
             LibraryUpdate::SectionFailed { section, reason } => {
                 self.state.sections.entry(section).or_default().fail(reason);

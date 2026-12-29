@@ -565,6 +565,11 @@ pub enum LibraryUpdate {
         collection_uri: String,
         tracks: Vec<Track>,
     },
+    /// The start of a long song list, to show while the rest loads.
+    FirstTracks {
+        collection_uri: String,
+        tracks: Vec<Track>,
+    },
     SectionFailed {
         section: Section,
         reason: FailReason,
