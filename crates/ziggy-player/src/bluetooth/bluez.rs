@@ -57,7 +57,7 @@ pub async fn run(
             None
         }
     };
-    let watch: Option<Address> = watch.and_then(|a| a.parse().ok());
+    let mut watch: Option<Address> = watch.and_then(|a| a.parse().ok());
     let mut tick = tokio::time::interval(Duration::from_secs(WATCH_SECS));
     loop {
         tokio::select! {
@@ -74,6 +74,7 @@ pub async fn run(
                         send(BtUpdate::ConnectFailed(address));
                     }
                 },
+                Some(BtCommand::Watch(address)) => watch = address.and_then(|a| a.parse().ok()),
                 Some(BtCommand::Forget(address)) => {
                     if let Ok(addr) = address.parse::<Address>() {
                         if let Err(e) = adapter.remove_device(addr).await {

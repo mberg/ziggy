@@ -339,6 +339,8 @@ pub enum BtCommand {
     Scan,
     Connect(String),
     Forget(String),
+    /// Keep this speaker connected from now on; None for no speaker.
+    Watch(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -630,6 +632,12 @@ pub enum Effect {
     Bluetooth(BtCommand),
     /// Save the settings and restart the player so they take effect.
     ApplySettings(crate::settings::Settings),
+    /// Save the settings and move the sound to the output they name, at this volume, while
+    /// the screen stays up.
+    SwitchOutput {
+        settings: crate::settings::Settings,
+        volume: u8,
+    },
     /// Save the settings; nothing needs a restart.
     SaveSettings(crate::settings::Settings),
     History(HistoryCommand),

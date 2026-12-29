@@ -16,6 +16,7 @@ use super::protocol::{self, Kind};
 use crate::app::{Input, PlayerCommand, PlayerUpdate};
 use crate::library::cache::{DiskCache, tracks_key};
 use crate::model::{Collection, LIKED_URI, Repeat, Track};
+use crate::player::switch::Engine;
 use crate::settings::SonosRoom;
 
 const AV_TRANSPORT: URN = URN::service("schemas-upnp-org", "AVTransport", 1);
@@ -31,14 +32,10 @@ const POSITION_EVERY: Duration = Duration::from_secs(1);
 const MAX_QUEUED_SONGS: usize = 200;
 const DISCOVERY: Duration = Duration::from_secs(5);
 
-pub fn spawn(
-    room: SonosRoom,
-    cache: Arc<DiskCache>,
-    inputs: UnboundedSender<Input>,
-) -> UnboundedSender<PlayerCommand> {
+pub fn spawn(room: SonosRoom, cache: Arc<DiskCache>, inputs: UnboundedSender<Input>) -> Engine {
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(run(room, cache, rx, inputs));
-    tx
+    let task = tokio::spawn(run(room, cache, rx, inputs));
+    Engine { commands: tx, task }
 }
 
 /// All Sonos rooms on the network, for the room picker.

@@ -1763,7 +1763,9 @@ mod tests {
 
     #[test]
     fn banner_prefers_notice_over_speaker_warning() {
-        let mut c = core();
+        let mut cfg = crate::app::tests::config();
+        cfg.speaker = Some(crate::app::tests::boombox());
+        let mut c = crate::app::Core::new(cfg, 0).0;
         c.handle(Input::Speaker { connected: false }, 0);
         assert_eq!(
             build(c.state()).banner.as_deref(),

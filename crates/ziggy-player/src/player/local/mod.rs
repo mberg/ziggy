@@ -19,6 +19,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecv
 use crate::app::{Input, PlayerCommand, PlayerUpdate};
 use crate::music::SharedIndex;
 use crate::music::index::{ALBUM_PREFIX, ARTIST_PREFIX, TRACK_PREFIX};
+use crate::player::switch::SharedOutput;
 use queue::{Queue, Rng};
 
 /// How often the position is reported while playing.
@@ -27,8 +28,7 @@ const POSITION_EVERY: Duration = Duration::from_secs(1);
 const RESTART_AFTER_MS: u32 = 3_000;
 
 pub struct LocalSettings {
-    /// A Bluetooth speaker's PipeWire node; None plays to the headphone jack.
-    pub output: Option<String>,
+    pub output: SharedOutput,
     pub initial_volume: u8,
 }
 
@@ -68,11 +68,13 @@ struct Track {
     sink: Option<Box<dyn output::Sink>>,
     /// The sink's rate and channels; a song that changes them midway gets a new sink.
     sink_spec: (u32, u16),
+    /// Where the sink plays to; choosing another speaker gets a new sink too.
+    sink_output: Option<String>,
 }
 
 struct Player {
     index: SharedIndex,
-    output: Option<String>,
+    output: SharedOutput,
     volume: u8,
     updates: UnboundedSender<Input>,
     queue: Queue,
@@ -112,6 +114,7 @@ fn open_file(path: &std::path::Path) -> anyhow::Result<Track> {
         decoder,
         sink: None,
         sink_spec: (0, 0),
+        sink_output: None,
     })
 }
 
@@ -346,11 +349,15 @@ impl Player {
             .map(|&s| (s as f32 * gain) as i16)
             .collect();
         let wanted = (spec.rate, spec.channels.count() as u16);
-        if t.sink.is_none() || t.sink_spec != wanted {
-            match output::open(wanted.0, wanted.1, self.output.as_deref()) {
+        let target = self.output.read().unwrap().clone();
+        if t.sink.is_none() || t.sink_spec != wanted || t.sink_output != target {
+            // The old one goes first: two streams would play over each other.
+            t.sink = None;
+            match output::open(wanted.0, wanted.1, target.as_deref()) {
                 Ok(sink) => {
                     t.sink = Some(sink);
                     t.sink_spec = wanted;
+                    t.sink_output = target;
                 }
                 Err(e) => {
                     tracing::error!("can't open the sound output: {e:#}");
