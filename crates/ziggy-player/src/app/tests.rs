@@ -3059,7 +3059,9 @@ fn newer_version(version: &str) -> Input {
 #[test]
 fn a_newer_version_is_asked_about_once_and_stays_in_settings() {
     let mut c = core();
-    assert_eq!(crate::view::build(c.state()).settings.update_version, "");
+    let s = crate::view::build(c.state()).settings;
+    assert_eq!(s.update_version, "");
+    assert!(!s.update_waiting);
     c.handle(newer_version("0.4.0"), 0);
     let v = crate::view::build(c.state());
     assert_eq!(v.update_question.as_deref(), Some("0.4.0"));
@@ -3072,11 +3074,14 @@ fn a_newer_version_is_asked_about_once_and_stays_in_settings() {
     let v = crate::view::build(c.state());
     assert_eq!(v.update_question, None);
     assert_eq!(v.settings.update_version, "0.4.0");
+    assert!(v.settings.update_waiting, "the dot stays after Later");
 
     // After a restart "Later" still holds, until there's a newer one again.
     let (mut c, _) = Core::new(CoreConfig { saved, ..config() }, 0);
     c.handle(newer_version("0.4.0"), 0);
-    assert_eq!(crate::view::build(c.state()).update_question, None);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.update_question, None);
+    assert!(v.settings.update_waiting);
     c.handle(newer_version("0.4.1"), 0);
     let v = crate::view::build(c.state());
     assert_eq!(v.update_question.as_deref(), Some("0.4.1"));
@@ -3113,10 +3118,12 @@ fn a_version_that_didnt_start_is_only_offered_in_settings() {
     let v = crate::view::build(c.state());
     assert_eq!(v.update_question, None);
     assert!(v.settings.update_message.contains("didn't start"));
+    assert!(!v.settings.update_waiting, "no dot for a broken version");
     c.handle(newer_version("0.4.1"), 0);
     let v = crate::view::build(c.state());
     assert_eq!(v.update_question.as_deref(), Some("0.4.1"));
     assert!(!v.settings.update_message.contains("didn't start"));
+    assert!(v.settings.update_waiting);
 }
 
 #[test]

@@ -101,6 +101,7 @@ export component AppWindow inherits Window {
     in property <string> update-version;
     in property <string> update-message;
     in property <string> update-question;
+    in property <bool> update-waiting;
     in property <bool> updating;
     callback install-update();
     callback update-later();
@@ -270,6 +271,7 @@ export component AppWindow inherits Window {
         home: root.home-enabled;
         my-music: root.my-music-enabled;
         spotify: root.spotify;
+        update-waiting: root.update-waiting;
         select(i) => { root.show-section(i); }
     }
     GridScreen {

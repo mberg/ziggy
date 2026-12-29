@@ -595,6 +595,8 @@ pub struct SettingsView {
     /// How the last try at updating went, or what updating does.
     pub update_message: String,
     pub updating: bool,
+    /// Shows a dot on Settings in the left-hand menu.
+    pub update_waiting: bool,
     /// Turn off was confirmed.
     pub powering_off: bool,
     /// AirPlay can run here, so Settings offers it.
@@ -1056,6 +1058,8 @@ fn settings(state: &AppState) -> SettingsView {
             "Updating takes a few minutes. Music stops while Ziggy restarts.".into()
         },
         updating: d.update.installing,
+        // No dot for a version that didn't start here: it would stay on until the next release.
+        update_waiting: d.update.available.is_some() && d.update.available != d.update.didnt_start,
         powering_off: d.powering_off,
         airplay_available: state.airplay.available,
         airplay_enabled: state.airplay.enabled,

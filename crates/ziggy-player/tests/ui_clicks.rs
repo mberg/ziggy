@@ -235,6 +235,12 @@ fn ui_clicks() {
             .single_click(PointerEventButton::Left)
             .await;
         assert_eq!(section.get(), 7, "the rail shows Books when it's on");
+        window.set_update_waiting(true);
+        visible_by_label(&window, "Settings, update available")
+            .single_click(PointerEventButton::Left)
+            .await;
+        assert_eq!(section.get(), 6, "Settings has a dot and stays in view");
+        window.set_update_waiting(false);
         let keyboard = Rc::new(Cell::new(false));
         let k = keyboard.clone();
         window.on_open_keyboard(move || k.set(true));

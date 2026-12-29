@@ -38,6 +38,42 @@ component RailItem inherits Rectangle {
     }
 }
 
+component SettingsItem inherits Rectangle {
+    in property <bool> active;
+    // A newer version of Ziggy is waiting in Settings.
+    in property <bool> dot;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.dot ? "Settings, update available" : "Settings";
+    accessible-action-default => { root.clicked(); }
+    height: 64px;
+    Rectangle {
+        width: 56px;
+        height: 48px;
+        border-radius: 12px;
+        background: root.active || touch.pressed ? Theme.surface-hi : transparent;
+        Image {
+            source: @image-url("../icons/settings.svg");
+            width: 26px;
+            height: 26px;
+            colorize: root.active ? Theme.accent : Theme.text-dim;
+        }
+        if root.dot: Rectangle {
+            x: 36px;
+            y: 6px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: Theme.danger;
+            border-width: 2px;
+            border-color: Theme.surface;
+        }
+        touch := TouchArea {
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
 // Index order matches Section::index in model.rs.
 export component Rail inherits Rectangle {
     in property <int> selected;
@@ -49,11 +85,15 @@ export component Rail inherits Rectangle {
     in property <bool> my-music;
     // Spotify's sections hide on a card-only player.
     in property <bool> spotify: true;
+    // Puts a dot on Settings.
+    in property <bool> update-waiting;
     callback select(int);
     width: Theme.rail-width;
     background: Theme.surface;
     // Scrolls when the items don't fit the screen.
     Flickable {
+        y: 0;
+        height: root.height - (root.update-waiting ? 64px : 0px);
         content-height: items.preferred-height;
         items := VerticalLayout {
             width: root.width;
@@ -72,24 +112,15 @@ export component Rail inherits Rectangle {
             if root.books: RailItem { icon: @image-url("../icons/book.svg"); label: "Books"; active: root.selected == 7; clicked => { root.select(7); } }
             RailItem { icon: @image-url("../icons/history.svg"); label: "Recent"; active: root.selected == 5; clicked => { root.select(5); } }
             // Settings: small, at the end of the list.
-            Rectangle {
-                height: 64px;
-                Rectangle {
-                    width: 56px;
-                    height: 48px;
-                    border-radius: 12px;
-                    background: root.selected == 6 || gear-touch.pressed ? Theme.surface-hi : transparent;
-                    Image {
-                        source: @image-url("../icons/settings.svg");
-                        width: 26px;
-                        height: 26px;
-                        colorize: root.selected == 6 ? Theme.accent : Theme.text-dim;
-                    }
-                    gear-touch := TouchArea {
-                        clicked => { root.select(6); }
-                    }
-                }
-            }
+            if !root.update-waiting: SettingsItem { active: root.selected == 6; clicked => { root.select(6); } }
         }
+    }
+    // The list can be longer than the screen, so while an update is waiting Settings stays in
+    // view under it.
+    if root.update-waiting: SettingsItem {
+        y: root.height - self.height;
+        dot: true;
+        active: root.selected == 6;
+        clicked => { root.select(6); }
     }
 }

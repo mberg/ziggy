@@ -59,6 +59,7 @@ fn shots() -> Vec<Shot> {
                 UiAction::ShowSection(Section::Settings),
             ],
         ),
+        shot("update-dot", vec![UiAction::ShowSection(Section::Albums)]),
         // Last, because the player keeps listening until a reply comes, and none does here.
         Shot {
             name: "voice",

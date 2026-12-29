@@ -88,7 +88,7 @@ When setup finishes, the player is on the screen.
 - **Settings → Connection → Wi-Fi networks** lists the networks nearby, to switch to another one. Type its password once and the player saves it. If joining fails, the player goes back to the network it was on. A network that asks for a username, or hides its name, can't be joined from here.
 - **Settings → Connection → Reconnect** rejoins the Wi-Fi and Spotify, for when music or the library stops loading.
 - **Settings**, at the bottom, shows which version of Ziggy the player runs.
-- **Updates:** the player looks for a newer release on GitHub every 6 hours and asks whether to install it. After "Later", the update waits at the top of Settings. If the new version doesn't keep running, the player goes back to the one before. A player from before 0.3.2 needs `ziggy update` from a computer once to get this.
+- **Updates:** the player looks for a newer release on GitHub every 6 hours and asks whether to install it. After "Later", the update waits at the top of Settings, and the Settings button has a red dot. If the new version doesn't keep running, the player goes back to the one before. A player from before 0.3.2 needs `ziggy update` from a computer once to get this.
 - **Settings → Power → Turn off** shuts the Pi down safely before you unplug it.
 
 ## Looking after a player
