@@ -123,9 +123,9 @@ impl FakePlayer {
 pub fn spawn_fake_player(
     catalog: Arc<FakeCatalog>,
     inputs: UnboundedSender<Input>,
-) -> UnboundedSender<PlayerCommand> {
+) -> super::switch::Engine {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let mut player = FakePlayer::new(catalog);
         let send = |updates: Vec<PlayerUpdate>| {
             for update in updates {
@@ -144,7 +144,7 @@ pub fn spawn_fake_player(
             }
         }
     });
-    tx
+    super::switch::Engine { commands: tx, task }
 }
 
 #[cfg(test)]

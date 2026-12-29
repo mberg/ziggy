@@ -22,6 +22,7 @@ use self::protocol::Event;
 use crate::app::{Input, PlayerCommand, PlayerUpdate};
 use crate::library::cache::DiskCache;
 use crate::model::{Account, LIKED_URI};
+use crate::player::switch::Engine;
 
 /// Where Spotify publishes Soloist builds.
 const DOWNLOAD: &str = "https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz";
@@ -84,10 +85,10 @@ pub fn spawn(
     cache: Arc<DiskCache>,
     start: Option<StartFn>,
     inputs: UnboundedSender<Input>,
-) -> UnboundedSender<PlayerCommand> {
+) -> Engine {
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(run(settings, cache, start, inputs, rx));
-    tx
+    let task = tokio::spawn(run(settings, cache, start, inputs, rx));
+    Engine { commands: tx, task }
 }
 
 async fn run(
@@ -157,7 +158,14 @@ async fn serve(
     force_download: bool,
     sign_in_retry: Duration,
 ) -> anyhow::Result<Exit> {
-    let bin = ensure_binary(&settings.bin(), force_download).await?;
+    // In a task of its own, so a download isn't cut off halfway when the speaker changes.
+    let path = settings.bin();
+    let bin = tokio::spawn(async move {
+        static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _turn = ONE_AT_A_TIME.lock().await;
+        ensure_binary(&path, force_download).await
+    })
+    .await??;
     let key = std::fs::read_to_string(&settings.api_key_file)
         .map(|k| k.trim().to_string())
         .map_err(|e| {
@@ -264,7 +272,10 @@ async fn serve(
                 }
             }
             command = commands.recv() => {
-                let Some(command) = command else { return Ok(Exit::CommandsClosed) };
+                let Some(command) = command else {
+                    stop(&mut child).await;
+                    return Ok(Exit::CommandsClosed);
+                };
                 if !session.logged_in {
                     // The core sends a pending Load again once the player is Connected.
                     continue;
@@ -593,7 +604,8 @@ fn soloist(bin: &Path, settings: &SoloistSettings, key: &str) -> Command {
         .arg("--data-dir")
         .arg(settings.data_dir())
         .arg("--cache-dir")
-        .arg(settings.cache_dir());
+        .arg(settings.cache_dir())
+        .kill_on_drop(true);
     // PipeWire runs in the service user's session; a system service doesn't get its address.
     if std::env::var_os("XDG_RUNTIME_DIR").is_none()
         && let Some(uid) = own_uid()
@@ -612,6 +624,39 @@ pub(crate) fn own_uid() -> Option<u32> {
 #[cfg(not(unix))]
 pub(crate) fn own_uid() -> Option<u32> {
     None
+}
+
+/// Asks Soloist to stop, and makes sure it's gone: the next one needs its data and its port.
+async fn stop(child: &mut Child) {
+    if let Some(pid) = child.id() {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .await;
+    }
+    if tokio::time::timeout(Duration::from_secs(2), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+    }
+}
+
+/// Waits until PipeWire has this output; false when it didn't turn up in time.
+pub(crate) async fn wait_for_node(node: &str, most: Duration) -> bool {
+    let give_up = std::time::Instant::now() + most;
+    loop {
+        if pw_dump()
+            .await
+            .is_some_and(|dump| protocol::has_node(&dump, node))
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= give_up {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
 }
 
 /// PipeWire's objects, as `pw-dump` prints them.

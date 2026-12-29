@@ -173,7 +173,8 @@ pub struct VoiceState {
 /// The Settings screen: this device's name and speaker.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DeviceSettings {
-    /// What is saved; the Settings screen changes it and the player restarts to apply it.
+    /// What is saved, which the Settings screen changes. The sound moves to a new output at
+    /// once; a new name, or My music, restarts the player to apply it.
     pub saved: crate::settings::Settings,
     /// The name Spotify Connect shows now.
     pub device_name: String,

@@ -19,6 +19,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::app::{AirPlayCommand, AirPlayUpdate, Input};
+use crate::player::switch::SharedOutput;
 use metadata::Event;
 
 /// Covers are asked for as "airplay-cover:<hash of the image>".
@@ -50,8 +51,7 @@ fn keep_cover(store: &CoverStore, bytes: Vec<u8>) -> Option<String> {
 pub struct AirPlaySettings {
     /// The name phones show.
     pub name: String,
-    /// The PipeWire speaker; the headphone jack when None.
-    pub output: Option<String>,
+    pub output: SharedOutput,
     pub enabled: bool,
 }
 
@@ -280,16 +280,19 @@ fn remote(command: AirPlayCommand, dir: &Path) {
 /// The stream to the speaker, open only while there's sound: an open stream keeps a
 /// Bluetooth speaker awake.
 struct Speaker {
-    output: Option<String>,
+    output: SharedOutput,
+    /// What the open stream plays to.
+    open_to: Option<String>,
     dir: PathBuf,
     open: Option<(Child, ChildStdin)>,
     last_sound: Instant,
 }
 
 impl Speaker {
-    fn new(output: Option<String>, dir: PathBuf) -> Self {
+    fn new(output: SharedOutput, dir: PathBuf) -> Self {
         Speaker {
             output,
+            open_to: None,
             dir,
             open: None,
             last_sound: Instant::now(),
@@ -298,6 +301,12 @@ impl Speaker {
 
     async fn play(&mut self, sound: &[u8]) {
         self.last_sound = Instant::now();
+        let output = self.output.read().unwrap().clone();
+        if self.open_to != output {
+            // Another speaker was chosen.
+            self.open = None;
+            self.open_to = output;
+        }
         if self.open.is_none() {
             match self.connect().await {
                 Ok(open) => self.open = Some(open),
@@ -323,7 +332,7 @@ impl Speaker {
 
     /// pw-cat plays what it's given: 16-bit stereo at 44.1 kHz, as shairport-sync sends it.
     async fn connect(&self) -> anyhow::Result<(Child, ChildStdin)> {
-        let target = match &self.output {
+        let target = match &self.open_to {
             Some(node) => Some(node.clone()),
             None => crate::player::soloist::jack_node().await,
         };

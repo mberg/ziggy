@@ -159,25 +159,41 @@ impl Router {
     }
 }
 
+/// Spotify's player: its commands, and what it reports.
+pub type Spotify = (UnboundedSender<PlayerCommand>, UnboundedReceiver<Input>);
+
+/// Replacing Spotify's player, to move the sound to another speaker.
+pub enum Control {
+    /// Let go of the player there is, which stops it.
+    Detach,
+    Attach {
+        /// None on a card-only player.
+        spotify: Option<Spotify>,
+        /// The volume the card's player should have too.
+        volume: Option<u8>,
+    },
+}
+
 /// Starts the router. `spotify` is None on a card-only player.
 pub fn spawn(
-    spotify: Option<(UnboundedSender<PlayerCommand>, UnboundedReceiver<Input>)>,
+    spotify: Option<Spotify>,
     local: (UnboundedSender<PlayerCommand>, UnboundedReceiver<Input>),
     inputs: UnboundedSender<Input>,
-) -> UnboundedSender<PlayerCommand> {
+) -> (UnboundedSender<PlayerCommand>, UnboundedSender<Control>) {
     let (tx, mut commands) = mpsc::unbounded_channel::<PlayerCommand>();
+    let (control_tx, mut control) = mpsc::unbounded_channel::<Control>();
     let mut router = Router::new(spotify.is_some(), Instant::now());
-    let (spotify_tx, mut spotify_rx) = match spotify {
+    let (mut spotify_tx, mut spotify_rx) = match spotify {
         Some((tx, rx)) => (Some(tx), Some(rx)),
         None => (None, None),
     };
     let (local_tx, mut local_rx) = local;
     tokio::spawn(async move {
-        let deliver = |sends: Vec<Send>| {
+        let deliver = |sends: Vec<Send>, spotify: &Option<UnboundedSender<PlayerCommand>>| {
             for send in sends {
                 match send {
                     Send::Spotify(c) => {
-                        if let Some(tx) = &spotify_tx {
+                        if let Some(tx) = spotify {
                             let _ = tx.send(c);
                         }
                     }
@@ -191,11 +207,31 @@ pub fn spawn(
             let (from, input) = tokio::select! {
                 command = commands.recv() => match command {
                     Some(command) => {
-                        deliver(router.command(command, Instant::now()));
+                        deliver(router.command(command, Instant::now()), &spotify_tx);
                         continue;
                     }
                     None => return,
                 },
+                Some(change) = control.recv() => {
+                    match change {
+                        Control::Detach => {
+                            // What was sent before the move is meant for this player.
+                            while let Ok(command) = commands.try_recv() {
+                                deliver(router.command(command, Instant::now()), &spotify_tx);
+                            }
+                            (spotify_tx, spotify_rx) = (None, None);
+                            router.spotify = Remembered::default();
+                        }
+                        Control::Attach { spotify, volume } => {
+                            (spotify_tx, spotify_rx) = spotify.unzip();
+                            router.switched = Instant::now();
+                            if let Some(percent) = volume {
+                                let _ = local_tx.send(PlayerCommand::SetVolume { percent });
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Some(input) = async {
                     match &mut spotify_rx {
                         Some(rx) => rx.recv().await,
@@ -210,7 +246,7 @@ pub fn spawn(
                     for update in forward {
                         let _ = inputs.send(Input::Player(update));
                     }
-                    deliver(sends);
+                    deliver(sends, &spotify_tx);
                 }
                 // Anything else a player says (sign-in, pairing) goes straight on.
                 other => {
@@ -219,7 +255,7 @@ pub fn spawn(
             }
         }
     });
-    tx
+    (tx, control_tx)
 }
 
 #[cfg(test)]

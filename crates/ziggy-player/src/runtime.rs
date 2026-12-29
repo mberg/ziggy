@@ -12,6 +12,8 @@ use crate::library::cache::DiskCache;
 use crate::library::fake::{FakeCatalog, FakeSource};
 use crate::library::service::spawn_library;
 use crate::player::fake::spawn_fake_player;
+use crate::player::soloist::protocol::bluetooth_node;
+use crate::player::switch::{SharedOutput, StartEngine, Target};
 
 pub type Publish = Box<dyn Fn(AppState) + Send>;
 
@@ -79,6 +81,13 @@ async fn run(
                 address,
             }),
     };
+    let target = Target {
+        node: speaker.as_ref().map(|s| bluetooth_node(&s.address)),
+        sonos: sonos_room(&saved),
+        volume: config.initial_volume,
+    };
+    // Where this player's own sound goes; changed when another speaker is chosen.
+    let output = SharedOutput::new(std::sync::RwLock::new(target.node.clone()));
     let bluetooth = crate::bluetooth::spawn(
         if fake {
             crate::bluetooth::Backend::Fake
@@ -153,14 +162,9 @@ async fn run(
         }
         _ => (Vec::new(), None),
     };
-    let sonos_room = match &saved.output {
-        Some(crate::settings::Output::Sonos(room)) => Some(room.clone()),
-        _ => None,
-    };
-    // AirPlay plays through this player's own speaker, so not while a Sonos room plays.
+    // AirPlay plays through this player's own speaker, so it's off while a Sonos room plays.
     let airplay_covers = crate::airplay::CoverStore::default();
-    let airplay_available =
-        fake || (cfg!(target_os = "linux") && sonos_room.is_none() && installed("shairport-sync"));
+    let airplay_available = fake || (cfg!(target_os = "linux") && installed("shairport-sync"));
     let airplay = airplay_available.then(|| {
         crate::airplay::spawn(
             if fake {
@@ -170,10 +174,8 @@ async fn run(
             },
             crate::airplay::AirPlaySettings {
                 name: config.device_name.clone(),
-                output: speaker
-                    .as_ref()
-                    .map(|s| crate::player::soloist::protocol::bluetooth_node(&s.address)),
-                enabled: saved.airplay == Some(true),
+                output: output.clone(),
+                enabled: saved.airplay == Some(true) && target.sonos.is_none(),
             },
             airplay_covers.clone(),
             inputs.clone(),
@@ -191,15 +193,11 @@ async fn run(
     let local_player = crate::player::local::spawn(
         music_index.clone(),
         crate::player::local::LocalSettings {
-            output: speaker
-                .as_ref()
-                .map(|s| crate::player::soloist::protocol::bluetooth_node(&s.address)),
+            output: output.clone(),
             initial_volume: config.initial_volume,
         },
         local_updates,
     );
-    // Spotify's player reports to the router, which passes on what the core should hear.
-    let (spotify_updates, spotify_rx) = mpsc::unbounded_channel();
     let spotify = if !config.spotify {
         tracing::info!("card-only player: Spotify is off");
         None
@@ -210,7 +208,9 @@ async fn run(
             cache,
             inputs.clone(),
         );
-        Some((spawn_fake_player(catalog, spotify_updates), library))
+        let start: StartEngine =
+            Box::new(move |_, updates| spawn_fake_player(catalog.clone(), updates));
+        Some((start, library))
     } else {
         let http = crate::library::web_api::ReqwestHttp::new()?;
         // Endpoints Spotify told us to leave alone, remembered across restarts.
@@ -231,37 +231,45 @@ async fn run(
         let source = Arc::new(
             crate::library::web_api::WebApi::new(http, tokens).with_block_file(block_file.clone()),
         );
-        let player = match &sonos_room {
+        let library = spawn_library(source.clone(), cache.clone(), inputs.clone());
+        let device_name = config.device_name.clone();
+        let api_key_file = config.soloist_api_key_file();
+        let state_dir = config.state_dir.clone();
+        let start: StartEngine = Box::new(move |target, updates| match &target.sonos {
             // A Sonos room plays; this device's own player doesn't start.
-            Some(room) => crate::player::sonos::spawn(room.clone(), cache.clone(), inputs.clone()),
+            Some(room) => crate::player::sonos::spawn(room.clone(), cache.clone(), updates),
             None if cfg!(target_os = "linux") => crate::player::soloist::spawn(
                 crate::player::soloist::SoloistSettings {
-                    device_name: config.device_name.clone(),
-                    api_key_file: config.soloist_api_key_file(),
-                    state_dir: config.state_dir.clone(),
-                    initial_volume: config.initial_volume,
-                    output: speaker
-                        .as_ref()
-                        .map(|s| crate::player::soloist::protocol::bluetooth_node(&s.address)),
+                    device_name: device_name.clone(),
+                    api_key_file: api_key_file.clone(),
+                    state_dir: state_dir.clone(),
+                    initial_volume: target.volume,
+                    output: target.node.clone(),
                 },
                 cache.clone(),
-                Some(start_through_web_api(
-                    source.clone(),
-                    config.device_name.clone(),
-                )),
-                spotify_updates,
+                Some(start_through_web_api(source.clone(), device_name.clone())),
+                updates,
             ),
-            None => crate::player::spawn_unavailable(spotify_updates),
-        };
-        let library = spawn_library(source, cache, inputs.clone());
-        Some((player, library))
+            None => crate::player::spawn_unavailable(updates),
+        });
+        Some((start, library))
     };
-    let (spotify_player, library) = match spotify {
-        Some((player, library)) => (Some((player, spotify_rx)), Some(library)),
-        None => (None, None),
+    let (spotify_player, replaceable, library) = match spotify {
+        Some((start, library)) => {
+            // Spotify's player reports to the router, which passes on what the core should hear.
+            let (updates, reports) = mpsc::unbounded_channel();
+            let engine = start(&target, updates);
+            (
+                Some((engine.commands, reports)),
+                Some((engine.task, start)),
+                Some(library),
+            )
+        }
+        None => (None, None, None),
     };
-    let player =
+    let (player, router_control) =
         crate::player::router::spawn(spotify_player, (local_player, local_rx), inputs.clone());
+    let switch_output = crate::player::switch::spawn(replaceable, output, router_control);
     spawn_image_loader(
         Arc::new(
             ImageLoader::new(config.images_dir())?
@@ -331,6 +339,7 @@ async fn run(
         inputs: inputs.clone(),
         fake,
         player,
+        switch_output,
         library,
         music,
         history,
@@ -376,6 +385,8 @@ struct Outputs {
     /// `--fake`: pretend Sonos rooms instead of scanning the network.
     fake: bool,
     player: UnboundedSender<PlayerCommand>,
+    /// Moves the sound to another speaker.
+    switch_output: UnboundedSender<Target>,
     /// Spotify's library; None on a card-only player.
     library: Option<UnboundedSender<LibraryRequest>>,
     /// The music on the card.
@@ -493,6 +504,23 @@ fn dispatch(effects: Vec<Effect>, outputs: &Outputs, platform: &crate::platform:
                     tracing::error!("saving settings failed: {e:#}");
                 }
             }
+            Effect::SwitchOutput { settings, volume } => {
+                if let Err(e) = settings.save(&outputs.state_dir) {
+                    tracing::error!("saving settings failed: {e:#}");
+                }
+                let speaker = match &settings.output {
+                    Some(crate::settings::Output::Bluetooth(speaker)) => Some(&speaker.address),
+                    _ => None,
+                };
+                if let Some(bluetooth) = &outputs.bluetooth {
+                    let _ = bluetooth.send(crate::app::BtCommand::Watch(speaker.cloned()));
+                }
+                let _ = outputs.switch_output.send(Target {
+                    node: speaker.map(|address| bluetooth_node(address)),
+                    sonos: sonos_room(&settings),
+                    volume,
+                });
+            }
             Effect::ApplySettings(settings) => {
                 let state_dir = outputs.state_dir.clone();
                 tokio::spawn(async move {
@@ -507,6 +535,14 @@ fn dispatch(effects: Vec<Effect>, outputs: &Outputs, platform: &crate::platform:
                 });
             }
         }
+    }
+}
+
+/// The Sonos room chosen as the speaker.
+fn sonos_room(settings: &crate::settings::Settings) -> Option<crate::settings::SonosRoom> {
+    match &settings.output {
+        Some(crate::settings::Output::Sonos(room)) => Some(room.clone()),
+        _ => None,
     }
 }
 
@@ -650,6 +686,20 @@ mod tests {
         // The play is logged in this device's history, which Recent then shows.
         wait_for(&|s| s.history.as_ref().is_some_and(|h| !h.is_empty()));
         assert!(dir.path().join("history.db").is_file());
+
+        // Another speaker: the song carries on there, in the same process.
+        inputs
+            .send(Input::Ui(UiAction::ConnectSpeaker(
+                "00:00:00:00:00:02".into(),
+            )))
+            .unwrap();
+        wait_for(&|s| s.device.speaker.is_some() && s.playback.status == PlayStatus::Loading);
+        wait_for(&|s| s.playback.status == PlayStatus::Playing && s.playback.track.is_some());
+        let saved = crate::settings::Settings::load(dir.path());
+        assert!(matches!(
+            saved.output,
+            Some(crate::settings::Output::Bluetooth(_))
+        ));
 
         // Search: typing, a pause, then catalog results arrive without another input.
         inputs

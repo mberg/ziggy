@@ -46,6 +46,7 @@ pub async fn run(mut commands: UnboundedReceiver<BtCommand>, inputs: UnboundedSe
                     send(BtUpdate::Connected(address));
                 }
             }
+            BtCommand::Watch(_) => {}
             BtCommand::Forget(address) => send(BtUpdate::Forgotten(address)),
         }
     }
