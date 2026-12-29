@@ -653,6 +653,7 @@ impl Bridge {
         w.set_update_version(s.update_version.as_str().into());
         w.set_update_message(s.update_message.as_str().into());
         w.set_updating(s.updating);
+        w.set_update_waiting(s.update_waiting);
         w.set_update_question(v.update_question.as_deref().unwrap_or_default().into());
         let speakers: Vec<SpeakerRowData> = s
             .speakers
