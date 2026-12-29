@@ -13,6 +13,9 @@ Environment=RUST_LOG=info
 # glibc gives every thread its own memory pool by default, and they grow; two keep the player's
 # memory from creeping up over days on a 512 MB Pi.
 Environment=MALLOC_ARENA_MAX=2
+# Large blocks, such as covers being decoded, go straight back to the system when freed. Without
+# this, glibc raises the limit as it goes and keeps more of them.
+Environment=MALLOC_MMAP_THRESHOLD_=131072
 ExecStart=/usr/local/bin/ziggy-player --config /etc/ziggy/config.toml
 UMask=0077
 Restart=always

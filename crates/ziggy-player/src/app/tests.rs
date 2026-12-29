@@ -3178,3 +3178,75 @@ fn settings_changed_during_a_wifi_join_wait_for_it() {
         assert_eq!(c.state().text_entry, None);
     }
 }
+
+#[test]
+fn the_first_songs_of_a_list_show_while_the_rest_loads() {
+    let mut c = core();
+    let me = Account {
+        id: "me".into(),
+        name: "Me".into(),
+    };
+    c.handle(Input::Library(LibraryUpdate::Account(me)), 0);
+    let mut mine = playlist(1);
+    mine.owner_id = Some("me".into());
+    let uri = mine.uri.clone();
+    let section = Section::Playlists;
+    let items = vec![mine];
+    c.handle(Input::Library(LibraryUpdate::Section { section, items }), 0);
+    c.handle(ui(UiAction::OpenCollection(uri.clone())), 0);
+    let first = |uri: &str, n: u32| {
+        Input::Library(LibraryUpdate::FirstTracks {
+            collection_uri: uri.into(),
+            tracks: (0..n).map(track).collect(),
+        })
+    };
+    c.handle(first(&uri, 3), 0);
+    let detail = |c: &Core| crate::view::build(c.state()).detail.unwrap();
+    assert_eq!(detail(&c).tracks.len(), 3);
+    assert_eq!(detail(&c).summary, "Loading the rest…");
+    c.handle(ui(UiAction::EditPlaylist(uri.clone())), 0);
+    assert_eq!(c.state().editing, None, "not until every song is here");
+
+    // The rest doesn't come: say so, and take the start again on the next try.
+    c.handle(
+        Input::Library(LibraryUpdate::TracksFailed {
+            collection_uri: uri.clone(),
+            reason: FailReason::Other,
+        }),
+        0,
+    );
+    assert_eq!(detail(&c).summary, "Only the first 3 songs loaded");
+    c.handle(first(&uri, 4), 0);
+    assert_eq!(detail(&c).tracks.len(), 4);
+
+    with_tracks(&mut c, &uri, 9);
+    assert_eq!(detail(&c).tracks.len(), 9);
+    c.handle(first(&uri, 3), 0);
+    assert_eq!(detail(&c).tracks.len(), 9, "a whole list stays whole");
+    c.handle(ui(UiAction::EditPlaylist(uri.clone())), 0);
+    assert_eq!(c.state().editing, Some(uri));
+}
+
+#[test]
+fn a_song_missing_from_the_first_liked_songs_may_still_be_liked() {
+    let mut c = core();
+    let play = |n| Input::Player(PlayerUpdate::TrackChanged(track(n)));
+    let asks = |fx: &[Effect]| {
+        fx.iter()
+            .any(|e| matches!(e, Effect::Library(LibraryRequest::IsLiked { .. })))
+    };
+    c.handle(
+        Input::Library(LibraryUpdate::FirstTracks {
+            collection_uri: LIKED_URI.into(),
+            tracks: (0..3).map(track).collect(),
+        }),
+        0,
+    );
+    assert!(asks(&c.handle(play(8), 0)), "it may be further down");
+    assert!(!asks(&c.handle(play(1), 0)), "found");
+    with_tracks(&mut c, LIKED_URI, 5);
+    assert!(
+        !asks(&c.handle(play(7), 0)),
+        "the whole list doesn't have it"
+    );
+}

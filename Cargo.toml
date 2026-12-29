@@ -9,3 +9,6 @@ edition = "2024"
 [profile.release]
 # Smaller downloads for the Pi (about 62 MB instead of 84 MB, 26 MB compressed).
 strip = true
+# Slower to build, but the player runs faster and needs less memory on a 512 MB Pi.
+lto = "fat"
+codegen-units = 1

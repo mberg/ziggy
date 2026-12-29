@@ -407,11 +407,12 @@ fn book_row(
     }
 }
 
-fn books_view(state: &AppState) -> BooksView {
+/// With `keep`, the rows are left out, and the status that depends on them is meaningless.
+fn books_view(state: &AppState, keep: bool) -> BooksView {
     let b = &state.books;
     let query = b.query.trim();
     let mut rows = Vec::new();
-    if let Some(library) = b.library.data.as_ref() {
+    if let Some(library) = b.library.data.as_ref().filter(|_| !keep) {
         let row = |book| book_row(book, library.progress.get(&book.id));
         if query.is_empty() {
             let continuing: Vec<SearchRowView> = library
@@ -455,13 +456,7 @@ fn books_view(state: &AppState) -> BooksView {
         status: if b.username.is_none() || (rows.is_empty() && !query.is_empty()) {
             LoadStatus::Empty
         } else {
-            status(Some(&Slot {
-                data: b.library.data.as_ref().map(|l| Arc::new(l.books.clone())),
-                loading: b.library.loading,
-                failed: b.library.failed,
-                forbidden: false,
-                limited: false,
-            }))
+            slot_status(&b.library, |l| l.books.is_empty())
         },
         rows,
         message,
@@ -662,8 +657,79 @@ pub struct NowView {
     pub local: bool,
 }
 
+/// Lists that are already on screen as they should be, or aren't on screen. Their rows are left
+/// out of the `View`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Keep {
+    pub grid: bool,
+    pub tracks: bool,
+    pub search: bool,
+    pub books: bool,
+    pub recent_songs: bool,
+}
+
+impl Keep {
+    /// `shown` is what the screen was last updated to. Library data is shared and copied before
+    /// it changes, so the same data means the same rows.
+    fn since(shown: &AppState, state: &AppState) -> Keep {
+        let same_screen = shown.screen == state.screen;
+        let section = |s| {
+            let data = |state: &AppState| state.sections.get(&s).and_then(|x| x.data.clone());
+            same_data(&data(shown), &data(state))
+        };
+        let tracks = |uri: &str| {
+            let data = |state: &AppState| state.tracks.get(uri).and_then(|x| x.data.clone());
+            same_data(&data(shown), &data(state))
+        };
+        let playing = |state: &AppState| state.playback.track.as_ref().map(|t| t.uri.clone());
+        Keep {
+            grid: match &state.screen {
+                Screen::Grid(s) => same_screen && section(*s),
+                _ => true,
+            },
+            tracks: match &state.screen {
+                Screen::Detail(uri) => {
+                    same_screen && tracks(uri) && playing(shown) == playing(state)
+                }
+                _ => true,
+            },
+            search: state.screen != Screen::Search
+                || (same_screen
+                    && shown.search == state.search
+                    && shown.online == state.online
+                    && section(Section::Albums)
+                    && section(Section::Playlists)
+                    && tracks(LIKED_URI)),
+            books: state.screen != Screen::Books
+                || (same_screen
+                    && shown.books.query == state.books.query
+                    && shown.books.username == state.books.username
+                    && shown.books.message == state.books.message
+                    && shown.books.library.loading == state.books.library.loading
+                    && shown.books.library.failed == state.books.library.failed
+                    && same_data(&shown.books.library.data, &state.books.library.data)),
+            recent_songs: state.screen != Screen::Grid(Section::Recent)
+                || !state.recent_songs
+                || (same_screen
+                    && shown.recent_songs
+                    && same_data(&shown.history, &state.history)
+                    // The rows say how many minutes ago.
+                    && shown.now_ms / 60_000 == state.now_ms / 60_000),
+        }
+    }
+}
+
+fn same_data<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
+    pub keep: Keep,
     pub screen: ScreenView,
     pub section: Section,
     pub grid_title: String,
@@ -730,7 +796,21 @@ pub fn fmt_ms(ms: u32) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+/// No clock while falling asleep to a sleep timer.
+pub fn show_clock(state: &AppState) -> bool {
+    state.sleep_ends_ms.is_none()
+}
+
+/// Everything, for a screen that shows nothing yet.
 pub fn build(state: &AppState) -> View {
+    build_since(None, state)
+}
+
+/// What to change on a screen that shows `shown`: see `Keep`. A page that isn't on screen is
+/// left out too, and built in full when it's opened.
+pub fn build_since(shown: Option<&AppState>, state: &AppState) -> View {
+    let keep = shown.map_or(Keep::default(), |shown| Keep::since(shown, state));
+    let hidden = |on_screen: bool| shown.is_some() && !on_screen;
     let screen = match state.screen {
         Screen::Grid(_) => ScreenView::Grid,
         Screen::Detail(_) => ScreenView::Detail,
@@ -755,6 +835,7 @@ pub fn build(state: &AppState) -> View {
     };
     let grid_slot = state.sections.get(&grid_section);
     let grid = grid_slot
+        .filter(|_| !keep.grid)
         .and_then(|slot| slot.data.as_ref())
         .map(|items| items.iter().map(tile).collect())
         .unwrap_or_default();
@@ -764,6 +845,7 @@ pub fn build(state: &AppState) -> View {
     let keyboard = state.keyboard_open || state.text_entry.is_some();
 
     View {
+        keep,
         screen,
         section: state.section,
         grid_title: grid_section.title().to_string(),
@@ -790,7 +872,11 @@ pub fn build(state: &AppState) -> View {
         .into(),
         my_music_enabled: state.my_music,
         spotify: state.spotify,
-        detail: detail(state),
+        detail: if hidden(matches!(state.screen, Screen::Detail(_))) {
+            None
+        } else {
+            detail(state, keep.tracks)
+        },
         now: now(state),
         mini_visible: has_playback && screen != ScreenView::NowPlaying && !keyboard,
         banner: banner(state),
@@ -803,11 +889,15 @@ pub fn build(state: &AppState) -> View {
         voice_listening: state.voice.phase == crate::app::VoicePhase::Listening,
         voice_enabled: state.voice.enabled,
         display: state.display,
-        show_clock: state.sleep_ends_ms.is_none(),
+        show_clock: show_clock(state),
         auth_needed: state.auth_needed,
         pairing_needed: state.pairing_needed,
-        search: search(state),
-        artist: artist(state),
+        search: search(state, keep.search),
+        artist: if hidden(matches!(state.screen, Screen::Artist(_))) {
+            None
+        } else {
+            artist(state)
+        },
         picker: state.picker.as_ref().map(|_| PickerView {
             playlists: own_playlists(state).iter().map(tile).collect(),
             album: state.picker_album.as_ref().map(|(_, name)| name.clone()),
@@ -868,7 +958,7 @@ pub fn build(state: &AppState) -> View {
             Screen::Grid(Section::Albums | Section::Artists)
         ),
         books_enabled: state.books.enabled,
-        books: books_view(state),
+        books: books_view(state, keep.books),
         book: book_view(state),
         home_enabled: state.home.enabled(),
         // Only the Home screen shows it; the rail needs just `home_enabled`.
@@ -879,7 +969,10 @@ pub fn build(state: &AppState) -> View {
         },
         recent_chips: state.screen == Screen::Grid(Section::Recent),
         recent_songs: state.recent_songs,
-        recent_song_rows: if state.recent_songs && state.screen == Screen::Grid(Section::Recent) {
+        recent_song_rows: if state.recent_songs
+            && state.screen == Screen::Grid(Section::Recent)
+            && !keep.recent_songs
+        {
             state
                 .history
                 .iter()
@@ -1183,8 +1276,19 @@ fn shows(filter: SearchFilter, kind: RowKind) -> bool {
     )
 }
 
-fn search(state: &AppState) -> SearchView {
+/// With `keep`, only what's typed matters: rows, status and note stay as they are on screen.
+fn search(state: &AppState, keep: bool) -> SearchView {
     let s = &state.search;
+    if keep {
+        return SearchView {
+            query: s.query.clone(),
+            keyboard: state.keyboard_open,
+            rows: Vec::new(),
+            status: LoadStatus::Ready,
+            note: String::new(),
+            filter: s.filter,
+        };
+    }
     let query = s.query.trim();
     let mut rows = Vec::new();
     let library: Vec<SearchRowView> = library_rows(state, query)
@@ -1331,16 +1435,20 @@ fn tile(c: &Collection) -> TileView {
 }
 
 fn status<T>(slot: Option<&Slot<Vec<T>>>) -> LoadStatus {
+    slot.map_or(LoadStatus::Loading, |slot| slot_status(slot, Vec::is_empty))
+}
+
+fn slot_status<T>(slot: &Slot<T>, is_empty: impl Fn(&T) -> bool) -> LoadStatus {
     match slot {
-        Some(Slot {
+        Slot {
             data: Some(data), ..
-        }) if data.is_empty() => LoadStatus::Empty,
-        Some(Slot { data: Some(_), .. }) => LoadStatus::Ready,
-        Some(Slot {
+        } if is_empty(data) => LoadStatus::Empty,
+        Slot { data: Some(_), .. } => LoadStatus::Ready,
+        Slot {
             forbidden: true, ..
-        }) => LoadStatus::Forbidden,
-        Some(Slot { limited: true, .. }) => LoadStatus::Limited,
-        Some(Slot { failed: true, .. }) => LoadStatus::Failed,
+        } => LoadStatus::Forbidden,
+        Slot { limited: true, .. } => LoadStatus::Limited,
+        Slot { failed: true, .. } => LoadStatus::Failed,
         _ => LoadStatus::Loading,
     }
 }
@@ -1369,19 +1477,23 @@ fn find_collection(state: &AppState, uri: &str) -> Option<Collection> {
         .cloned()
 }
 
-fn detail(state: &AppState) -> Option<DetailView> {
+fn detail(state: &AppState, keep_tracks: bool) -> Option<DetailView> {
     let uri = std::iter::once(&state.screen)
         .chain(state.back_stack.iter().rev())
         .find_map(|screen| match screen {
             Screen::Detail(uri) => Some(uri.clone()),
             _ => None,
         })?;
-    let header = find_collection(state, &uri)
-        .map(|c| tile(&c))
+    let collection = find_collection(state, &uri);
+    let header = collection
+        .as_ref()
+        .map(tile)
         .unwrap_or_else(|| blank_tile(&uri));
     let slot = state.tracks.get(&uri);
+    let partial = slot.is_some_and(|s| s.partial);
     let current_uri = state.playback.track.as_ref().map(|t| t.uri.as_str());
     let tracks = slot
+        .filter(|_| !keep_tracks)
         .and_then(|s| s.data.as_ref())
         .map(|tracks| {
             tracks
@@ -1396,13 +1508,23 @@ fn detail(state: &AppState) -> Option<DetailView> {
                 .collect()
         })
         .unwrap_or_default();
-    let editable = own_playlists(state).iter().any(|p| p.uri == uri);
-    let summary = slot
-        .and_then(|s| s.data.as_ref())
-        .map(|tracks| track_summary(tracks))
-        .unwrap_or_default();
+    let me = state.account.as_ref().map(|a| a.id.as_str());
+    // Editing waits for the whole list.
+    let editable = !partial
+        && me.is_some()
+        && section_items(state, Section::Playlists)
+            .iter()
+            .any(|p| p.uri == uri && p.owner_id.as_deref() == me);
+    let summary = match slot.and_then(|s| Some((s, s.data.as_ref()?))) {
+        Some((s, _)) if s.partial && s.loading => "Loading the rest…".into(),
+        Some((s, tracks)) if s.partial => {
+            format!("Only the first {} songs loaded", tracks.len())
+        }
+        Some((_, tracks)) => track_summary(tracks),
+        None => String::new(),
+    };
     // Albums lead with the year they came out: "1986 · 11 songs · 43 min".
-    let year = find_collection(state, &uri).and_then(|c| c.year);
+    let year = collection.as_ref().and_then(|c| c.year);
     let summary = match (year, summary.is_empty()) {
         (Some(year), true) => year.to_string(),
         (Some(year), false) => format!("{year} · {summary}"),
@@ -1413,7 +1535,7 @@ fn detail(state: &AppState) -> Option<DetailView> {
         editable,
         summary,
         artist_link: (uri.starts_with("spotify:album:") || uri.starts_with(ALBUM_PREFIX))
-            && find_collection(state, &uri).is_some_and(|c| !c.subtitle.is_empty()),
+            && collection.is_some_and(|c| !c.subtitle.is_empty()),
         saveable: uri.starts_with("spotify:album:"),
         saved: state.liked.get(&uri).copied().unwrap_or_else(|| {
             section_items(state, Section::Albums)

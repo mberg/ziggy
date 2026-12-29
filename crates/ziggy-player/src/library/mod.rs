@@ -40,6 +40,9 @@ impl FetchError {
     }
 }
 
+/// Takes the first songs of a list whose other songs are still loading.
+pub type FirstTracks<'a> = dyn Fn(Vec<Track>) + Send + Sync + 'a;
+
 /// Where library data comes from: the Spotify Web API, or the fake catalog.
 pub trait LibrarySource: Send + Sync + 'static {
     fn section(
@@ -50,6 +53,16 @@ pub trait LibrarySource: Send + Sync + 'static {
         &self,
         collection_uri: &str,
     ) -> impl Future<Output = Result<Vec<Track>, FetchError>> + Send;
+    /// Like `tracks`, but a list that takes several requests hands its first songs to `first`
+    /// as soon as they're here.
+    fn tracks_first_page(
+        &self,
+        collection_uri: &str,
+        first: &FirstTracks<'_>,
+    ) -> impl Future<Output = Result<Vec<Track>, FetchError>> + Send {
+        let _ = first;
+        self.tracks(collection_uri)
+    }
     /// Catalog search across songs, artists, albums and playlists.
     fn search(
         &self,

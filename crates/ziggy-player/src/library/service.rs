@@ -124,7 +124,9 @@ async fn serve<S: LibrarySource>(
         LibraryRequest::Tracks { collection_uri }
         | LibraryRequest::ReloadTracks { collection_uri } => {
             let key = tracks_key(&collection_uri);
-            if let Some(tracks) = cache.read::<Vec<Track>>(&key) {
+            let cached = cache.read::<Vec<Track>>(&key);
+            let nothing_shown = cached.is_none();
+            if let Some(tracks) = cached {
                 send(LibraryUpdate::Tracks {
                     collection_uri: collection_uri.clone(),
                     tracks,
@@ -133,7 +135,15 @@ async fn serve<S: LibrarySource>(
                     return;
                 }
             }
-            match source.tracks(&collection_uri).await {
+            let first = |tracks| {
+                if nothing_shown {
+                    send(LibraryUpdate::FirstTracks {
+                        collection_uri: collection_uri.clone(),
+                        tracks,
+                    });
+                }
+            };
+            match source.tracks_first_page(&collection_uri, &first).await {
                 Ok(tracks) => {
                     if let Err(e) = cache.write(&key, &tracks) {
                         tracing::warn!("cache write failed for {key}: {e}");

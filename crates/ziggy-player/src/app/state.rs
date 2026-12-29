@@ -30,6 +30,9 @@ pub struct Slot<T> {
     pub forbidden: bool,
     /// True when Spotify is rate-limiting this request and there is no data to show.
     pub limited: bool,
+    /// Only the first part of a song list has arrived. While `loading`, the rest is on its way;
+    /// otherwise it couldn't be fetched.
+    pub partial: bool,
 }
 
 impl<T> Slot<T> {
@@ -54,6 +57,7 @@ impl<T> Default for Slot<T> {
             failed: false,
             forbidden: false,
             limited: false,
+            partial: false,
         }
     }
 }

@@ -220,6 +220,11 @@ Check:
 - [ ] Turn AirPlay off: the name leaves the AirPlay list.
 - [ ] With a Sonos room as the speaker, Settings doesn't offer AirPlay.
 
+### Long lists and a dark screen
+
+- [ ] Opening a playlist of more than 100 songs for the first time shows its first songs quickly, with "Loading the rest…" above them. When the rest arrives, the list doesn't jump. Edit appears only then.
+- [ ] With nothing playing, let the screen go dark, change the song from a phone, then tap the screen: it shows the new song straight away.
+
 ### 6. Settings
 
 The gear at the bottom of the left rail opens Settings.

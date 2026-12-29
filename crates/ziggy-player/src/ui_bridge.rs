@@ -38,6 +38,8 @@ struct Bridge {
     sonos_rooms: Rc<VecModel<SpeakerRowData>>,
     wifi_networks: Rc<VecModel<SpeakerRowData>>,
     last: Option<AppState>,
+    /// The state the window was last updated to in full; `last` may be newer.
+    shown: Option<AppState>,
 }
 
 thread_local! {
@@ -98,6 +100,7 @@ pub fn install(window: &AppWindow, image_requests: UnboundedSender<String>) {
         sonos_rooms,
         wifi_networks,
         last: None,
+        shown: None,
     };
     BRIDGE.with(|cell| *cell.borrow_mut() = Some(bridge));
 }
@@ -396,13 +399,23 @@ impl Bridge {
     }
 
     fn render(&mut self) {
-        let Some(state) = self.last.as_ref() else {
+        // Cheap: the lists in it are shared.
+        let Some(state) = self.last.clone() else {
             return;
         };
         let Some(w) = self.window.upgrade() else {
             return;
         };
-        let v = view::build(state);
+        w.set_clock(chrono::Local::now().format("%-I:%M").to_string().into());
+        // While the screen is dim or off, only the clock shows. Any other change would redraw the
+        // whole window for nothing; waking brings everything up to date.
+        if state.display != DisplayMode::Active
+            && self.shown.as_ref().map(|s| s.display) == Some(state.display)
+        {
+            w.set_show_clock(view::show_clock(&state));
+            return;
+        }
+        let v = view::build_since(self.shown.as_ref(), &state);
         let shown = |url: &str| {
             [
                 &self.tiles,
@@ -433,13 +446,17 @@ impl Bridge {
         });
         w.set_section(v.section.index());
         w.set_grid_title(v.grid_title.as_str().into());
-        self.tiles.sync(v.grid);
+        if !v.keep.grid {
+            self.tiles.sync(v.grid);
+        }
         w.set_grid_state(load_state(v.grid_status));
         w.set_grid_empty_text(v.grid_empty_text.as_str().into());
 
         if let Some(detail) = &v.detail {
             w.set_detail(detail.header.data(single(&detail.header.image_url)));
-            sync(&self.tracks, detail.tracks.iter().map(track_data).collect());
+            if !v.keep.tracks {
+                sync_tracks(&self.tracks, detail.tracks.iter().map(track_data).collect());
+            }
             w.set_detail_state(load_state(detail.status));
             w.set_detail_editable(detail.editable);
             w.set_detail_editing(detail.editing);
@@ -476,7 +493,6 @@ impl Bridge {
             DisplayMode::Dim => 1,
             DisplayMode::Off => 2,
         });
-        w.set_clock(chrono::Local::now().format("%-I:%M").to_string().into());
         w.set_show_clock(v.show_clock);
         w.set_auth_needed(v.auth_needed);
         w.set_pairing_needed(v.pairing_needed);
@@ -494,7 +510,6 @@ impl Bridge {
         w.set_can_find(v.can_find);
         w.set_books_enabled(v.books_enabled);
         w.set_books_query(v.books.query.as_str().into());
-        w.set_books_state(load_state(v.books.status));
         w.set_books_message(v.books.message.as_str().into());
         w.set_home_enabled(v.home_enabled);
         w.set_my_music_enabled(v.my_music_enabled);
@@ -529,7 +544,8 @@ impl Bridge {
             w.set_home_bar_level(i32::from(bar.level));
             w.set_home_bar_on(bar.on);
         }
-        if v.screen == ScreenView::Books {
+        if v.screen == ScreenView::Books && !v.keep.books {
+            w.set_books_state(load_state(v.books.status));
             self.books_rows.sync(v.books.rows);
         }
         if let Some(book) = &v.book {
@@ -560,7 +576,7 @@ impl Bridge {
         w.set_music_share_available(s.music_share_available);
         w.set_music_share_on(s.music_share_on);
         w.set_recent_songs(v.recent_songs);
-        if v.recent_songs && v.recent_chips {
+        if v.recent_songs && v.recent_chips && !v.keep.recent_songs {
             let now = chrono::Local::now();
             let rows = v
                 .recent_song_rows
@@ -605,10 +621,10 @@ impl Bridge {
                 .into(),
         );
         w.set_search_query(v.search.query.as_str().into());
-        w.set_search_state(load_state(v.search.status));
-        w.set_search_note(v.search.note.as_str().into());
         w.set_search_filter(v.search.filter.index());
-        if v.screen == ScreenView::Search {
+        if v.screen == ScreenView::Search && !v.keep.search {
+            w.set_search_state(load_state(v.search.status));
+            w.set_search_note(v.search.note.as_str().into());
             self.search_rows.sync(v.search.rows);
         }
         if let Some(artist) = v.artist.as_ref().filter(|_| v.screen == ScreenView::Artist) {
@@ -675,6 +691,7 @@ impl Bridge {
             })
             .collect();
         sync(&self.sonos_rooms, rooms);
+        self.shown = Some(state);
     }
 }
 
@@ -780,6 +797,24 @@ fn home_tile_data(t: &view::HomeTileView) -> HomeTileData {
         level: i32::from(t.level),
         selected: t.selected,
         enabled: t.enabled,
+    }
+}
+
+/// Like `sync`, but when the rest of the same list arrives, it's added below the songs already
+/// there, so the list doesn't move under a finger.
+fn sync_tracks(model: &VecModel<TrackData>, mut rows: Vec<TrackData>) {
+    let before = model.row_count();
+    let continues = before > 0
+        && before < rows.len()
+        && [0, before - 1]
+            .iter()
+            .all(|&i| model.row_data(i).is_some_and(|old| old.uri == rows[i].uri));
+    if continues {
+        let rest = rows.split_off(before);
+        sync(model, rows);
+        model.extend(rest);
+    } else {
+        sync(model, rows);
     }
 }
 
