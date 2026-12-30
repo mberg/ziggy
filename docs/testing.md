@@ -180,10 +180,10 @@ Check:
 ### Sonos (at home, with Sonos speakers on the same network)
 
 - [ ] Settings → Speaker → Find speakers lists your Sonos rooms (with `--fake`: Kitchen, Living Room, Office).
-- [ ] Tapping a room restarts the player; Settings shows "Sonos: <room>". The Spotify account linked in the Sonos app plays.
+- [ ] Tapping a room moves the sound there while Settings stays on screen (never the Linux console); it shows "Sonos: <room>". Music that was playing starts its song again in the room. The Spotify account linked in the Sonos app plays.
 - [ ] Playing an album, playlist, song, Liked Songs or an artist starts it in that room. Play, pause, skip, seek, volume, shuffle and repeat work.
 - [ ] Changing the song or volume from the Sonos app or a phone shows on the player within a second (events, not polling).
-- [ ] "Play on this player" switches back.
+- [ ] "Play on this player" switches back without a restart: the room stops, and the song starts again here.
 
 ### Home Assistant (at home, with Home Assistant on the same network)
 
@@ -231,7 +231,10 @@ The gear at the bottom of the left rail opens Settings.
 
 - [ ] It shows your Spotify account name and ID.
 - [ ] The pencil next to the device name opens the keyboard. Saving says "Restarting the player…", the player restarts, and Spotify on your phone shows the new name.
-- [ ] On the Mac, the Speaker section says speakers are paired on the Raspberry Pi. With `--fake`, "Find speakers" lists three pretend speakers; picking "Boombox" restarts on it, and "Old Speaker" fails with a message.
+- [ ] On the Mac, the Speaker section says speakers are paired on the Raspberry Pi. With `--fake`, "Find speakers" lists three pretend speakers; picking "Boombox" moves to it without a restart, and "Old Speaker" fails with a message.
+- [ ] On a Pi, with Spotify playing on the headphone jack: pick a Bluetooth speaker. Settings stays on screen, and within about 15 seconds the song starts again from the speaker. "Use headphone jack" moves it back. `pgrep -c soloist` stays the same after several switches.
+- [ ] The same while a song from My music plays: it carries on from where it was. The same while AirPlay plays: the phone's music moves over.
+- [ ] With Spotify paused, switch speakers, then tap play: the song on screen plays.
 - [ ] The bottom of the page shows the player's version, e.g. "Ziggy 0.3.1".
 - [ ] With `--fake`, Connection → Wi-Fi networks lists six pretend networks. "Upstairs" joins and restarts, "Next Door" always refuses its password, and "Garden Shed" fails with a message.
 - [ ] On a Pi, after `ziggy update`: join a new network, and the player restarts on it. Switch back to the first one without typing its password. Both still work after a power cut.

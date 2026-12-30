@@ -543,7 +543,9 @@ fn disconnect_pauses_and_marks_offline() {
 
 #[test]
 fn speaker_status_is_tracked() {
-    let mut c = core();
+    let mut cfg = config();
+    cfg.speaker = Some(boombox());
+    let mut c = Core::new(cfg, 0).0;
     c.handle(Input::Speaker { connected: false }, 0);
     assert!(!c.state().speaker_connected);
 }
@@ -1340,7 +1342,7 @@ fn scanning_then_connecting_saves_the_speaker() {
     assert_eq!(fx, vec![Effect::Bluetooth(BtCommand::Connect("AA".into()))]);
     let fx = c.handle(Input::Bluetooth(BtUpdate::Connected("AA".into())), 0);
     assert_eq!(
-        settings_effects(&fx)[0].output,
+        switched_to(&fx),
         Some(Output::Bluetooth(Speaker {
             address: "AA".into(),
             name: "Boombox 2".into()
@@ -1370,7 +1372,7 @@ fn forgetting_the_speaker_switches_to_the_jack() {
     let fx = c.handle(ui(UiAction::ForgetSpeaker), 0);
     assert_eq!(fx, vec![Effect::Bluetooth(BtCommand::Forget("AA".into()))]);
     let fx = c.handle(Input::Bluetooth(BtUpdate::Forgotten("AA".into())), 0);
-    assert_eq!(settings_effects(&fx)[0].output, Some(Output::Jack));
+    assert_eq!(switched_to(&fx), Some(Output::Jack));
 }
 
 #[test]
@@ -2054,15 +2056,187 @@ fn find_speakers_also_scans_for_sonos_rooms_on_any_device() {
 }
 
 #[test]
-fn choosing_a_room_saves_it_and_restarts_into_sonos() {
+fn choosing_a_room_saves_it_and_switches_without_a_restart() {
     let mut c = core();
     c.handle(Input::SonosRooms(vec![kitchen()]), 0);
     let fx = c.handle(ui(UiAction::ChooseSonos("RINCON_K".into())), 0);
-    assert_eq!(
-        settings_effects(&fx)[0].output,
-        Some(Output::Sonos(kitchen()))
+    assert_eq!(switched_to(&fx), Some(Output::Sonos(kitchen())));
+    assert!(settings_effects(&fx).is_empty());
+    assert!(!c.state().device.restarting);
+    let v = crate::view::build(c.state());
+    assert_eq!(v.settings.output, "Sonos: Kitchen");
+}
+
+/// The output a switch goes to.
+fn switched_to(fx: &[Effect]) -> Option<Output> {
+    fx.iter().find_map(|e| match e {
+        Effect::SwitchOutput { settings, .. } => settings.output.clone(),
+        _ => None,
+    })
+}
+
+pub(crate) fn boombox() -> Speaker {
+    Speaker {
+        address: "AA".into(),
+        name: "Boombox".into(),
+    }
+}
+
+/// Playing the second song of a playlist.
+fn playing() -> Core {
+    let mut c = core();
+    with_tracks(&mut c, "spotify:playlist:p1", 3);
+    c.handle(
+        ui(UiAction::PlayTrack {
+            collection_uri: "spotify:playlist:p1".into(),
+            index: 1,
+        }),
+        0,
     );
-    assert!(c.state().device.restarting);
+    c.handle(
+        Input::Player(PlayerUpdate::Playing { position_ms: 9_000 }),
+        0,
+    );
+    c.handle(found("AA", "Boombox"), 0);
+    c.handle(Input::SonosRooms(vec![kitchen()]), 0);
+    c
+}
+
+fn loads(fx: &[Effect]) -> Vec<(String, Option<String>)> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Player(PlayerCommand::Load {
+                context_uri,
+                start_uri,
+                ..
+            }) => Some((context_uri.clone(), start_uri.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn music_carries_on_at_the_same_song_on_the_new_speaker() {
+    let mut c = playing();
+    let song = c.state().playback.track.clone().unwrap().uri;
+    let fx = c.handle(Input::Bluetooth(BtUpdate::Connected("AA".into())), 0);
+    assert_eq!(switched_to(&fx), Some(Output::Bluetooth(boombox())));
+    assert_eq!(c.state().device.speaker, Some(boombox()));
+    assert_eq!(c.state().playback.status, PlayStatus::Loading);
+    // The old player's last words don't count.
+    c.handle(
+        Input::Player(PlayerUpdate::Playing { position_ms: 9_500 }),
+        0,
+    );
+    assert_eq!(c.state().playback.status, PlayStatus::Loading);
+    let fx = c.handle(Input::Player(PlayerUpdate::Connected), 0);
+    assert_eq!(loads(&fx), [("spotify:playlist:p1".into(), Some(song))]);
+    c.handle(Input::Player(PlayerUpdate::Playing { position_ms: 0 }), 0);
+    assert_eq!(c.state().playback.status, PlayStatus::Playing);
+}
+
+#[test]
+fn a_song_from_outside_the_list_carries_on_in_its_album() {
+    let mut c = playing();
+    // Someone picked something else for this player in a Spotify app.
+    let mut other = track(9);
+    other.uri = "spotify:track:other".into();
+    other.album_uri = Some("spotify:album:other".into());
+    c.handle(Input::Player(PlayerUpdate::TrackChanged(other)), 0);
+    c.handle(Input::Bluetooth(BtUpdate::Connected("AA".into())), 0);
+    let fx = c.handle(Input::Player(PlayerUpdate::Connected), 0);
+    assert_eq!(
+        loads(&fx),
+        [(
+            "spotify:album:other".into(),
+            Some("spotify:track:other".into())
+        )]
+    );
+}
+
+#[test]
+fn paused_music_stays_paused_and_play_loads_it_again() {
+    let mut c = playing();
+    c.handle(ui(UiAction::TogglePlay), 0);
+    c.handle(Input::Bluetooth(BtUpdate::Connected("AA".into())), 0);
+    let fx = c.handle(Input::Player(PlayerUpdate::Connected), 0);
+    assert!(loads(&fx).is_empty());
+    assert_eq!(c.state().playback.status, PlayStatus::Paused);
+    // The new player has nothing loaded, so a bare Play would do nothing.
+    let fx = c.handle(ui(UiAction::TogglePlay), 0);
+    assert_eq!(loads(&fx).len(), 1);
+    assert_eq!(c.state().playback.status, PlayStatus::Loading);
+}
+
+#[test]
+fn leaving_a_sonos_room_stops_it_and_puts_the_volume_back() {
+    let mut c = playing();
+    let fx = c.handle(ui(UiAction::ChooseSonos("RINCON_K".into())), 0);
+    assert!(!fx.contains(&Effect::Player(PlayerCommand::Pause)));
+    c.handle(Input::Player(PlayerUpdate::Connected), 0);
+    c.handle(Input::Player(PlayerUpdate::Playing { position_ms: 0 }), 0);
+    c.handle(Input::Player(PlayerUpdate::Volume { percent: 12 }), 0);
+    let fx = c.handle(ui(UiAction::UseJack), 0);
+    let pause = fx
+        .iter()
+        .position(|e| *e == Effect::Player(PlayerCommand::Pause))
+        .expect("the room stops");
+    let switch = fx
+        .iter()
+        .position(|e| matches!(e, Effect::SwitchOutput { volume: 50, .. }))
+        .expect("back to this player's own volume");
+    assert!(pause < switch);
+    assert_eq!(c.state().playback.volume, 50);
+}
+
+#[test]
+fn music_from_the_card_plays_on_through_a_switch() {
+    let mut c = core();
+    c.handle(found("AA", "Boombox"), 0);
+    c.handle(Input::SonosRooms(vec![kitchen()]), 0);
+    c.handle(ui(UiAction::PlayArtist("local:album:x".into())), 0);
+    c.handle(Input::Player(PlayerUpdate::Playing { position_ms: 0 }), 0);
+    let fx = c.handle(Input::Bluetooth(BtUpdate::Connected("AA".into())), 0);
+    assert!(switched_to(&fx).is_some());
+    c.handle(
+        Input::Player(PlayerUpdate::Position { position_ms: 4_000 }),
+        0,
+    );
+    assert_eq!(c.state().playback.status, PlayStatus::Playing);
+    assert_eq!(c.state().playback.position_ms, 4_000);
+    // A Sonos room can't play the card.
+    let fx = c.handle(ui(UiAction::ChooseSonos("RINCON_K".into())), 0);
+    assert!(fx.contains(&Effect::Player(PlayerCommand::Pause)));
+    assert_eq!(c.state().playback.status, PlayStatus::Paused);
+}
+
+#[test]
+fn airplay_is_off_while_a_sonos_room_plays() {
+    let mut cfg = config();
+    cfg.airplay = true;
+    cfg.saved.airplay = Some(true);
+    let mut c = Core::new(cfg, 0).0;
+    c.handle(Input::SonosRooms(vec![kitchen()]), 0);
+    let fx = c.handle(ui(UiAction::ChooseSonos("RINCON_K".into())), 0);
+    assert!(fx.contains(&Effect::AirPlay(AirPlayCommand::Enable(false))));
+    assert!(!c.state().airplay.available);
+    assert_eq!(c.state().device.saved.airplay, Some(true), "still wanted");
+    let fx = c.handle(ui(UiAction::UseJack), 0);
+    assert!(fx.contains(&Effect::AirPlay(AirPlayCommand::Enable(true))));
+    assert!(c.state().airplay.available && c.state().airplay.enabled);
+}
+
+#[test]
+fn a_late_report_about_the_old_speaker_is_ignored() {
+    let mut cfg = config();
+    cfg.speaker = Some(boombox());
+    let mut c = Core::new(cfg, 0).0;
+    c.handle(Input::Speaker { connected: false }, 0);
+    assert!(!c.state().speaker_connected);
+    c.handle(ui(UiAction::UseJack), 0);
+    assert!(c.state().speaker_connected);
+    c.handle(Input::Speaker { connected: false }, 0);
+    assert!(c.state().speaker_connected, "the jack is always there");
 }
 
 #[test]
@@ -2076,7 +2250,7 @@ fn playing_on_sonos_shows_the_room_and_can_switch_back() {
     assert!(v.settings.on_sonos);
     assert_eq!(v.settings.sonos_rooms[0].status, "In use");
     let fx = c.handle(ui(UiAction::UseJack), 0);
-    assert_eq!(settings_effects(&fx)[0].output, Some(Output::Jack));
+    assert_eq!(switched_to(&fx), Some(Output::Jack));
 }
 
 #[test]

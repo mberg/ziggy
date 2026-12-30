@@ -302,6 +302,16 @@ pub fn spotify_playing(pw_dump: &str) -> bool {
     })
 }
 
+/// Whether `pw-dump` output lists an output with this name.
+pub fn has_node(pw_dump: &str, node: &str) -> bool {
+    serde_json::from_str::<Vec<Value>>(pw_dump).is_ok_and(|nodes| {
+        nodes.iter().any(|n| {
+            let props = &n["info"]["props"];
+            props["media.class"] == "Audio/Sink" && props["node.name"] == node
+        })
+    })
+}
+
 /// The headphone jack's node in `pw-dump` output: the Pi's built-in audio, not HDMI or USB.
 pub fn jack_node(pw_dump: &str) -> Option<String> {
     let nodes: Vec<Value> = serde_json::from_str(pw_dump).ok()?;
@@ -327,6 +337,20 @@ pub fn jack_node(pw_dump: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_speaker_is_there_once_pipewire_lists_its_output() {
+        let node = bluetooth_node("3C:B8:A9:30:65:8E");
+        let dump = |name: &str, class: &str| {
+            json!([{ "type": "PipeWire:Interface:Node",
+                "info": { "props": { "node.name": name, "media.class": class } } }])
+            .to_string()
+        };
+        assert!(has_node(&dump(&node, "Audio/Sink"), &node));
+        assert!(!has_node(&dump(&node, "Audio/Source"), &node));
+        assert!(!has_node(&dump("alsa_output.jack", "Audio/Sink"), &node));
+        assert!(!has_node("", &node));
+    }
 
     /// A real `playback_state` from Soloist 1.3.8 on a Pi 3 A+, trimmed.
     const STATE: &str = r#"{"type":"playback_state","status":"paused",

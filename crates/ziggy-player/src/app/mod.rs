@@ -1,6 +1,7 @@
 mod airplay;
 mod home;
 pub mod input;
+mod output;
 pub mod state;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -126,6 +127,8 @@ pub struct Core {
     undo: HashMap<u64, Undo>,
     /// The volume before the sleep timer started fading, to put back afterwards.
     sleep_volume: Option<u8>,
+    /// Moving to another speaker.
+    switch: output::Switch,
     /// The song being logged in play history, and how long it has actually played.
     logged_uri: Option<String>,
     listened_ms: u64,
@@ -239,8 +242,10 @@ impl Core {
                 ..Default::default()
             },
             airplay: AirPlayState {
-                available: cfg.airplay,
-                enabled: cfg.airplay && cfg.saved.airplay == Some(true),
+                available: cfg.airplay && cfg.sonos_room().is_none(),
+                enabled: cfg.airplay
+                    && cfg.sonos_room().is_none()
+                    && cfg.saved.airplay == Some(true),
                 volume: cfg.initial_volume,
                 session: None,
             },
@@ -261,6 +266,7 @@ impl Core {
             next_edit: 0,
             undo: HashMap::new(),
             sleep_volume: None,
+            switch: Default::default(),
             logged_uri: None,
             listened_ms: 0,
             listened_reported: 0,
@@ -309,7 +315,10 @@ impl Core {
             }
             Input::Player(update) => self.on_player(update, now_ms, &mut fx),
             Input::Library(update) => self.on_library(update, now_ms, &mut fx),
-            Input::Speaker { connected } => self.state.speaker_connected = connected,
+            Input::Speaker { connected } => {
+                // A report about a speaker that's no longer in use doesn't count.
+                self.state.speaker_connected = connected || self.state.device.speaker.is_none();
+            }
             Input::AuthInvalid => self.state.auth_needed = true,
             Input::Tick => {
                 self.on_tick(now_ms, &mut fx);
@@ -903,7 +912,7 @@ impl Core {
                     .map(|s| s.name.clone())
                     .unwrap_or_else(|| address.clone());
                 let speaker = Speaker { address, name };
-                self.apply_settings(|s| s.output = Some(Output::Bluetooth(speaker)), fx);
+                self.switch_output(Output::Bluetooth(speaker), fx);
             }
             BtUpdate::ConnectFailed(address) => {
                 device.connecting = None;
@@ -923,7 +932,7 @@ impl Core {
                     .is_some_and(|s| s.address == address);
                 device.found.retain(|s| s.address != address);
                 if current {
-                    self.apply_settings(|s| s.output = Some(Output::Jack), fx);
+                    self.switch_output(Output::Jack, fx);
                 }
             }
             BtUpdate::Unavailable => {
@@ -1324,6 +1333,13 @@ impl Core {
                 );
             }
             UiAction::TogglePlay => {
+                if matches!(
+                    self.state.playback.status,
+                    PlayStatus::Paused | PlayStatus::Stopped
+                ) && self.reload_after_switch(fx)
+                {
+                    return;
+                }
                 let pb = &mut self.state.playback;
                 let has_something = pb.track.is_some() || pb.context_uri.is_some();
                 match pb.status {
@@ -1562,12 +1578,12 @@ impl Core {
                     .find(|r| r.uuid == uuid)
                     .cloned()
                 {
-                    self.apply_settings(|s| s.output = Some(Output::Sonos(room)), fx);
+                    self.switch_output(Output::Sonos(room), fx);
                 }
             }
             UiAction::UseJack => {
                 if self.state.device.speaker.is_some() || self.playing_on_sonos() {
-                    self.apply_settings(|s| s.output = Some(Output::Jack), fx);
+                    self.switch_output(Output::Jack, fx);
                 }
             }
             UiAction::ForgetSpeaker => {
@@ -1721,6 +1737,9 @@ impl Core {
     }
 
     fn on_player(&mut self, update: PlayerUpdate, now_ms: u64, fx: &mut Vec<Effect>) {
+        if !self.switch.heard(&update, &self.state.playback) {
+            return;
+        }
         match update {
             PlayerUpdate::Connected => {
                 self.state.online = true;
@@ -2282,6 +2301,7 @@ impl Core {
             return;
         }
         self.last_load = Some((key, now_ms));
+        self.switch.started(&uri);
         // Spotify gets the speaker back.
         self.end_airplay(fx);
         if !self.state.online {
